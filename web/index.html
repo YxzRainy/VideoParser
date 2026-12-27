@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+<title>视频下载器</title>
+<script>
+  // 在首帧之前定好主题，避免深色下先闪一下白屏
+  (function () {
+    var saved = null;
+    try { saved = localStorage.getItem("vd-theme"); } catch (e) {}
+    var dark = saved ? saved === "dark"
+      : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+  })();
+</script>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<div id="connBar" class="conn-bar hidden" role="status">与本地服务断开，正在自动重连…</div>
+<main class="app">
+  <header class="topbar">
+    <div class="brand"><img src="/static/favicon.svg" width="36" height="36" alt=""><h1>视频下载器</h1></div>
+    <nav class="top-actions" aria-label="工具">
+      <button id="collectOpen" class="tool" title="抖音喜欢和收藏" aria-label="抖音喜欢和收藏"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#heart"></use></svg><span>喜欢与收藏</span></button>
+      <button id="historyOpen" class="tool" title="解析历史" aria-label="解析历史"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#clock-counter-clockwise"></use></svg><span>解析历史</span></button>
+      <button id="themeBtn" class="icon-btn" title="切换主题" aria-label="切换主题"><span class="ico-moon"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#moon"></use></svg></span><span class="ico-sun"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#sun"></use></svg></span></button>
+      <button id="settingsBtn" class="icon-btn" title="设置" aria-label="设置"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#gear-six"></use></svg></button>
+    </nav>
+  </header>
+  <section class="panel" id="composer" aria-label="链接解析">
+    <div class="entry">
+      <textarea rows="2" spellcheck="false" aria-label="作品链接或分享文案" aria-describedby="inputError" id="linkInput" placeholder="作品链接或分享文案，支持多条"></textarea>
+      <button id="clearInput" class="icon-btn hidden" aria-label="清空输入" title="清空输入"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>
+      <button class="icon-btn" id="pasteLink" aria-keyshortcuts="Meta+V Control+V" aria-label="粘贴"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#clipboard-text"></use></svg></button>
+    </div>
+    <div class="panel-foot">
+      <button type="button" id="openSources" aria-label="查看支持的链接" title="查看支持的链接" aria-haspopup="dialog" aria-controls="sourceGuide">
+        <span class="sources" id="sources">
+        <span class="platform douyin" title="抖音" role="img" aria-label="抖音"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#brand-tiktok"></use></svg></span>
+        <span class="platform bilibili" title="哔哩哔哩" role="img" aria-label="哔哩哔哩"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#brand-bilibili"></use></svg></span>
+        <span class="platform youtube" title="YouTube" role="img" aria-label="YouTube"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#brand-youtube"></use></svg></span>
+        <span class="platform xhs" title="小红书" role="img" aria-label="小红书"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#brand-xiaohongshu"></use></svg></span>
+        <span class="platform x" title="X" role="img" aria-label="X"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#brand-x"></use></svg></span>
+        <span class="platform qishui" title="汽水音乐" role="img" aria-label="汽水音乐"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#music-notes-fill"></use></svg></span>
+        </span>
+        <span id="linkCount" class="hidden num" aria-live="polite"></span>
+        <span class="more-sources"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#dots-three"></use></svg></span>
+      </button>
+      <div class="panel-actions">
+        <label class="auto-dl" title="解析后自动下载"><input type="checkbox" id="autoDownload" role="switch"><i class="switch"></i>自动下载</label>
+        <button id="linkStart" class="primary" aria-keyshortcuts="Meta+Enter Control+Enter" title="解析 (⌘ / Ctrl + Enter)"><span id="parseLabel">解析</span><span id="parseIcon"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#arrow-right-bold"></use></svg></span></button>
+      </div>
+    </div>
+    <div class="bar hidden" id="parseBar"><i></i></div>
+  </section>
+  <p id="inputError" class="hidden" role="alert"></p>
+  <section class="section hidden" id="previewSection" aria-label="解析结果">
+    <div id="previewTools">
+      <div class="section-head">
+        <h2><button id="pvCollapse" aria-controls="resultBody" aria-expanded="true" title="收起结果"><span><span class="pv-prefix">解析</span>结果</span><span class="counter" id="pvCount"></span><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#caret-up"></use></svg></button></h2>
+        <div class="head-actions">
+          <button id="pvFilter" class="icon-btn" aria-label="筛选作品" title="筛选作品" aria-controls="batchFilters" aria-expanded="false" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#funnel-simple"></use></svg></button>
+          <button id="pvSelect" class="tool" title="选择全部"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#selection-all"></use></svg><span>全选</span></button>
+          <button id="pvClear" class="icon-btn" aria-label="清空解析结果" title="清空解析结果"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#trash"></use></svg></button>
+          <button id="pvDownload" class="primary"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#download-simple-bold"></use></svg><span>全部下载</span></button>
+        </div>
+      </div>
+      <div id="batchFilters" class="fold" inert>
+        <div class="filter-options">
+          <div class="date-pair">
+            <input type="date" id="dateFrom" aria-label="最早发布日期"><span>–</span>
+            <input type="date" id="dateTo" aria-label="最晚发布日期">
+          </div>
+          <select id="lengthFilter" aria-label="按时长筛选">
+            <option value="">全部时长</option>
+            <option value="short">1 分钟内</option>
+            <option value="medium">1 至 5 分钟</option>
+            <option value="long">5 分钟以上</option>
+          </select>
+          <button class="icon-btn" id="batchReset" title="重置筛选" aria-label="重置筛选"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#arrow-counter-clockwise"></use></svg></button>
+        </div>
+      </div>
+    </div>
+    <div id="resultBody" class="fold">
+      <div>
+        <div id="previews" class="previews"></div>
+        <div id="pvErrors" class="pv-errors"></div>
+      </div>
+    </div>
+  </section>
+  <section id="workspace" class="section" aria-label="下载管理">
+    <div class="workspace-head">
+      <div class="tabs" role="group" aria-label="下载列表">
+        <button id="jobsTab" aria-pressed="true">下载任务<span class="counter" id="jobCount" hidden></span></button>
+        <button id="libraryTab" aria-pressed="false">已下载<span class="counter" id="countLabel" hidden></span></button>
+      </div>
+      <button id="openFolder" class="tool destination" title="打开下载目录" aria-label="打开下载目录"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#folder-open"></use></svg><span id="dirLabel">下载目录</span></button>
+    </div>
+    <div id="queueView">
+      <div id="jobs" class="jobs"></div>
+      <button id="empty" class="empty hidden" aria-label="点击粘贴，也可拖入链接或 TXT 文件">
+        <img src="/static/tray.webp" width="168" height="112" draggable="false" alt="">
+        <span><span class="drop-hint">拖入链接，或</span>点击粘贴<span class="touch-hint">链接</span></span>
+      </button>
+    </div>
+    <div id="libraryView" class="hidden">
+      <div class="lib-head" hidden>
+        <label class="search"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#magnifying-glass"></use></svg><input id="librarySearch" type="search" aria-label="搜索已下载" placeholder="搜索已下载"></label>
+        <div id="filters" class="filters" role="group" aria-label="文件类型">
+          <button data-kind="all" aria-pressed="true">全部</button>
+          <button data-kind="video" aria-label="视频" title="视频"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#film-strip"></use></svg></button>
+          <button data-kind="image" aria-label="图片" title="图片"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#image"></use></svg></button>
+          <button data-kind="audio" aria-label="音乐" title="音乐"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#music-notes"></use></svg></button>
+        </div>
+      </div>
+      <div id="libraryList"></div>
+      <button class="tool hidden" id="moreHistory">加载更多 <svg class="ico" aria-hidden="true"><use href="/static/icons.svg#caret-down"></use></svg></button>
+    </div>
+  </section>
+  <footer class="foot">
+    <button id="modePill" class="tool" title="下载设置"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#gauge"></use></svg><span>保守模式</span></button>
+    <span id="bytesLabel" class="num"></span>
+  </footer>
+</main>
+<div class="drop-mask hidden" id="dropMask"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#link-simple"></use></svg>松开添加链接</div>
+<div id="collect" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="collectTitle">
+  <div class="modal-mask" data-collect-close></div>
+  <div class="modal-panel">
+    <div class="modal-head">
+      <h3 id="collectTitle"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#brand-tiktok"></use></svg>抖音喜欢与收藏</h3>
+      <button class="icon-btn" data-collect-close aria-label="关闭">
+        <svg class="ico" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg>
+      </button>
+    </div>
+    <div class="modal-body collect-body">
+      <div class="row spread" id="collectLoginRow">
+        <span id="collectLoginText">登录抖音后可批量下载</span>
+        <button class="primary" data-login>扫码登录</button>
+      </div>
+      <div class="row spread">
+        <label class="field-inline">抓取数量
+          <input id="collectLimit" type="number" value="50" min="1" max="300" />
+        </label>
+        <span class="hint" data-cap></span>
+      </div>
+      <div class="row spread collect-actions">
+        <button class="ghost" data-start="like"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#heart"></use></svg>我喜欢</button>
+        <button class="ghost" data-start="favorite"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#bookmark-simple"></use></svg>我的收藏</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="sourceGuide" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="sourceTitle">
+  <div class="modal-mask" data-source-close></div>
+  <div class="modal-panel source-panel">
+    <div class="modal-head">
+      <h3 id="sourceTitle">支持的链接</h3>
+      <button class="icon-btn" data-source-close aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>
+    </div>
+    <label class="search source-search"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#magnifying-glass"></use></svg><input type="search" id="sourceQuery" aria-label="搜索平台、域名或格式" placeholder="搜索平台、域名或格式"></label>
+    <div id="sourceFilters" class="filters" role="group" aria-label="链接类型"></div>
+    <div class="modal-body source-body">
+      <div id="sourceList"></div>
+    </div>
+    <div class="source-examples" id="sourceExamples" aria-label="填入公开示例"></div>
+  </div>
+</div>
+
+<div id="history" class="modal hidden" role="dialog" aria-modal="true" aria-label="解析历史">
+  <div class="modal-mask" data-history-close></div>
+  <div class="modal-panel history-panel">
+    <div class="modal-head">
+      <h3>解析历史</h3>
+      <div class="head-actions">
+        <button class="icon-btn" id="historyClear" hidden aria-label="清空解析历史" title="清空解析历史"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#trash"></use></svg></button>
+        <button class="icon-btn" data-history-close aria-label="关闭">
+          <svg class="ico" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg>
+        </button>
+      </div>
+    </div>
+    <label class="search history-search"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#magnifying-glass"></use></svg><input type="search" id="historySearch" aria-label="搜索解析历史" placeholder="搜索标题、平台或链接"></label>
+    <div class="modal-body history-body" id="historyList"></div>
+  </div>
+</div>
+
+<div id="gallery" class="modal hidden" role="dialog" aria-modal="true" aria-label="图集预览">
+  <div class="modal-mask" data-gallery-close></div>
+  <div class="modal-panel gallery-panel">
+    <div class="modal-head">
+      <h3 class="clip" id="galleryTitle">图集</h3>
+      <button class="icon-btn" data-gallery-close aria-label="关闭">
+        <svg class="ico" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg>
+      </button>
+    </div>
+    <div class="modal-body gallery-body"><div id="galleryGrid"></div></div>
+    <div class="modal-foot" id="galleryActions">
+      <button class="tool" id="galleryAll"></button>
+      <button class="primary" id="gallerySave"></button>
+    </div>
+  </div>
+</div>
+
+<div id="viewer" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="videoTitle">
+  <div class="modal-mask" data-video-close></div>
+  <div class="modal-panel video-panel">
+    <div class="modal-head">
+      <h3 class="clip" id="videoTitle"></h3>
+      <button class="icon-btn" data-video-close aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>
+    </div>
+    <div class="screen">
+      <video id="movie" playsinline controls preload="metadata"></video>
+      <span id="screenNote" role="status"></span>
+    </div>
+    <div id="trimmer" class="fold" inert>
+      <div>
+        <div class="trim-labels"><output id="timeIn"></output><span id="timeLength"></span><output id="timeOut"></output></div>
+        <div class="trim-track">
+          <input id="cutIn" type="range" min="0" step="0.1" aria-label="片段起点">
+          <input id="cutOut" type="range" min="0" step="0.1" aria-label="片段终点">
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot video-tools">
+      <button id="trim" class="icon-btn" aria-label="截取片段" title="截取片段" aria-pressed="false" aria-controls="trimmer"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#scissors"></use></svg></button>
+      <button id="extractAudio" class="icon-btn" aria-label="提取音频" title="提取音频"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#music-notes"></use></svg></button>
+      <button id="captureFrame" class="icon-btn" aria-label="保存当前画面" title="保存当前画面"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#camera"></use></svg></button>
+      <label id="subtitlePicker" class="icon-btn" title="下载字幕" hidden>
+        <svg class="ico" aria-hidden="true"><use href="/static/icons.svg#subtitles"></use></svg>
+        <select id="subtitleLang" aria-label="下载字幕"></select>
+      </label>
+      <button class="primary" id="videoSave"></button>
+    </div>
+  </div>
+</div>
+
+<div id="settings" class="modal hidden" role="dialog" aria-modal="true" aria-label="设置">
+  <div class="modal-mask" data-close></div>
+  <div class="modal-panel">
+    <div class="modal-head">
+      <h3>设置</h3>
+      <button class="icon-btn" data-close aria-label="关闭">
+        <svg class="ico" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label for="cfgDir">下载目录</label>
+        <div class="inline">
+          <input id="cfgDir" type="text" spellcheck="false" placeholder="~/Downloads" />
+          <button class="tool" id="cfgPick">选择</button>
+          <button class="icon-btn" data-open-dir title="打开" aria-label="打开目录"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#folder-open"></use></svg></button>
+        </div>
+      </div>
+      <div class="grid2">
+        <label class="field">
+          <span>并发下载</span>
+          <input id="cfgConcurrency" type="number" min="1" max="6" />
+        </label>
+        <label class="field">
+          <span>抓取间隔（秒）</span>
+          <input id="cfgCooldown" type="number" min="0" max="300" />
+        </label>
+      </div>
+      <label class="field">
+        <span>文件名模板</span>
+        <input id="cfgTemplate" title="{date} 日期 · {short} 标题前五个字 · {title} 标题 · {author} 作者 · {id} 作品 ID" type="text" spellcheck="false" />
+        <small id="nameExample"></small>
+      </label>
+      <label class="switch-row">
+        <span><b>保守模式</b><em>同时下载最多 2 条，每次抓取最多 100 条</em></span>
+        <input id="cfgSafe" type="checkbox" /><i class="switch"></i>
+      </label>
+      <label class="switch-row">
+        <span><b>使用 Chrome 登录态</b><em>部分站点需登录，首次使用可能请求钥匙串授权</em></span>
+        <input id="cfgCookies" type="checkbox" /><i class="switch"></i>
+      </label>
+      <p class="panel-hint warn hidden" id="cookieHint"></p>
+      <label class="switch-row">
+        <span><b>抓取时显示浏览器</b></span>
+        <input id="cfgHeadless" type="checkbox" /><i class="switch"></i>
+      </label>
+      <label class="switch-row">
+        <span><b>下载图集</b></span>
+        <input id="cfgImages" type="checkbox" /><i class="switch"></i>
+      </label>
+      <label class="switch-row">
+        <span><b>保存元数据 (.json)</b></span>
+        <input id="cfgMeta" type="checkbox" /><i class="switch"></i>
+      </label>
+      <label class="switch-row">
+        <span><b>跳过已下载</b></span>
+        <input id="cfgSkip" type="checkbox" /><i class="switch"></i>
+      </label>
+      <label class="switch-row">
+        <span><b>识别剪贴板链接</b><em>切回此页时，仅在输入框为空时填入</em></span>
+        <input id="cfgClipboard" type="checkbox" /><i class="switch"></i>
+      </label>
+      <details class="advanced">
+        <summary>手动设置抖音 Cookie</summary>
+        <div class="fold" inert>
+          <div>
+            <p class="hint" id="cookieState"></p>
+            <textarea id="cfgCookie" aria-label="抖音 Cookie" spellcheck="false" placeholder="输入新 Cookie，留空保持不变"></textarea>
+            <button class="tool" type="button" id="removeCookie"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#trash"></use></svg>移除已保存的 Cookie</button>
+          </div>
+        </div>
+      </details>
+    </div>
+    <div class="modal-foot">
+      <button class="tool" data-close>取消</button>
+      <button id="cfgSave" class="primary">保存</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status"></div>
+<script src="/static/media.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

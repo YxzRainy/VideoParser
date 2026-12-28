@@ -5,6 +5,18 @@ COPY requirements.txt .
 RUN pip install --disable-pip-version-check --no-cache-dir -r requirements.txt && pip check && mkdir /state && chown 10001:10001 /state
 COPY rules.py .
 USER 10001:10001
+FROM base AS browser_base
+USER root
+RUN apt-get update -qq && apt-get install -y --no-install-recommends chromium-headless-shell \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir playwright==1.66.1
+USER 10001:10001
+FROM base AS browser_net
+COPY gateway.py browser_net.py .
+CMD ["python","browser_net.py"]
+FROM browser_base AS renderer
+COPY renderer.py gateway.py browser_net.py .
+CMD ["uvicorn","renderer:app","--host","0.0.0.0","--port","8080","--no-proxy-headers","--no-access-log","--limit-concurrency","5"]
 FROM base AS gateway
 COPY gateway.py .
 CMD ["uvicorn","gateway:app","--host","0.0.0.0","--port","8080","--no-proxy-headers","--no-access-log","--limit-concurrency","12"]

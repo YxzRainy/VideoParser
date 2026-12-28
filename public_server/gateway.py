@@ -3,6 +3,7 @@ import base64
 import ipaddress
 import socket
 import time
+import zlib
 from urllib.parse import urljoin
 
 import urllib3
@@ -23,6 +24,26 @@ def address(host):
                                          or ip in ipaddress.ip_network("64:ff9b::/96")))):
             raise ValueError("address")
     return str(sorted(ips, key=lambda ip: ip.version)[0])
+
+
+def read_metadata(res, deadline):
+    # 有的站点即便请求 identity 仍返回 gzip。压缩前后分别计量，限制单次解压量。
+    encoding = res.headers.get("Content-Encoding", "identity").lower().strip()
+    if encoding not in ("identity", "gzip", "deflate"):
+        raise ValueError("encoding")
+    decoder = None if encoding == "identity" else zlib.decompressobj(
+        16 + zlib.MAX_WBITS if encoding == "gzip" else zlib.MAX_WBITS)
+    data, wire = bytearray(), 0
+    for chunk in res.stream(65536, decode_content=False):
+        wire += len(chunk)
+        if wire > MAX_PAGE or time.monotonic() > deadline:
+            raise ValueError("metadata")
+        data.extend(decoder.decompress(chunk, MAX_PAGE + 1 - len(data)) if decoder else chunk)
+        if len(data) > MAX_PAGE or (decoder and decoder.unused_data):
+            raise ValueError("metadata")
+    if decoder and not decoder.eof:
+        raise ValueError("incomplete")
+    return bytes(data)
 
 
 def fetch(spec):
@@ -59,19 +80,18 @@ def fetch(spec):
                 mime = res.headers.get("Content-Type", "").split(";")[0].lower().strip()
                 size = int(res.headers.get("Content-Length", "0"))
                 if not page:
-                    if res.status != 200 or mime not in TYPES or not 0 < size <= MAX_SIZE:
-                        raise ValueError("media")
+                    if res.status in (401, 403):
+                        raise ValueError("media_denied")
+                    if size > MAX_SIZE:
+                        raise ValueError("too_large")
+                    if res.status != 200 or mime not in TYPES or size <= 0:
+                        raise ValueError("media_unverified")
                     return {"url":url, "mime":mime, "size":size}
                 if (mime not in ("text/html", "application/json", "text/plain", "application/javascript",
                                  "text/javascript", "application/xml", "text/xml", "application/xhtml+xml")
-                        or size > MAX_PAGE or res.headers.get("Content-Encoding", "identity") != "identity"):
+                        or size > MAX_PAGE):
                     raise ValueError("metadata")
-                data = bytearray()
-                for chunk in res.stream(65536, decode_content=False):
-                    data.extend(chunk)
-                    if len(data) > MAX_PAGE or time.monotonic() > deadline:
-                        raise ValueError("metadata")
-                return Response(bytes(data), status_code=res.status, media_type=mime,
+                return Response(read_metadata(res, deadline), status_code=res.status, media_type=mime,
                                 headers={"X-Final-URL":url.encode("ascii").decode()})
             finally:
                 res.close()
@@ -82,5 +102,8 @@ def fetch(spec):
 def get_page(spec: dict):
     try:
         return fetch(spec)
-    except Exception:
-        raise HTTPException(422, "Target unavailable") from None
+    except Exception as exc:
+        code = str(exc)
+        if code not in {"media_denied", "too_large", "media_unverified"}:
+            code = "unavailable"
+        raise HTTPException(422, code) from None

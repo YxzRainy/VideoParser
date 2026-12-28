@@ -34,6 +34,89 @@ class PublicTest(unittest.TestCase):
         accounts.ROOT = Path(t.name)
         accounts.init()
 
+    def test_compressed_metadata(self):
+        import gzip
+        from unittest.mock import Mock
+        r=Mock(headers={"Content-Encoding":"gzip"})
+        r.stream.return_value=[gzip.compress(b"abc")]
+        self.assertEqual(gateway.read_metadata(r,time.monotonic()+1),b"abc")
+        for bad in (gzip.compress(b"abc")[:-2],gzip.compress(b"x"*4097)):
+            r.stream.return_value=[bad]
+            with patch.object(gateway,"MAX_PAGE",4096), self.assertRaises(ValueError):
+                gateway.read_metadata(r,time.monotonic()+1)
+
+    @staticmethod
+    def reply(data, final="", status=200):
+        r=requests.Response()
+        r.status_code=status
+        r.headers["X-Final-URL"]=final
+        r._content=data if isinstance(data,bytes) else json.dumps(data).encode()
+        return r
+
+    def test_bili_single_part_only(self):
+        url="https://www.bilibili.com/video/BV1tp4y1v7yV/?p=2"
+        view=self.reply({"code":0,"data":{"rights":{"download":1},"title":"Film",
+                          "pages":[{"cid":1},{"cid":2}]}})
+        play=self.reply({"code":0,"data":{"format":"mp4","durl":[{"url":SAMPLE}]}})
+        with patch.object(worker,"gateway",side_effect=[view,play]) as g:
+            self.assertEqual(worker.bilibili(url),("Film · 2",[SAMPLE]))
+            self.assertIn("&cid=2&",g.call_args.args[0])
+        with patch.object(worker,"gateway",side_effect=[view,self.reply({"code":0,"data":{"dash":{}}})]):
+            with self.assertRaisesRegex(worker.Unavailable,"split"):
+                worker.bilibili(url)
+        with patch.object(worker,"gateway",return_value=self.reply({"code":0,"data":{"rights":{"download":0}}})):
+            with self.assertRaisesRegex(worker.Unavailable,"permission"):
+                worker.bilibili(url)
+
+    def test_bili_rejects_restricted_renditions(self):
+        view=self.reply({"code":0,"data":{"rights":{"download":1},"cid":1,"title":"Film"}})
+        for flag in ("is_preview","has_drm","drm"):
+            data={flag:True,"format":"mp4","durl":[{"url":SAMPLE}]}
+            with patch.object(worker,"gateway",side_effect=[view,self.reply({"code":0,"data":data})]):
+                with self.assertRaisesRegex(worker.Unavailable,"permission"):
+                    worker.bilibili("https://www.bilibili.com/video/BV1tp4y1v7yV/")
+
+    def test_xhs_matches_requested_note(self):
+        note_id="a"*24
+        url="https://www.xiaohongshu.com/explore/"+note_id
+        link="https://cdn.xhscdn.com/file.mp4"
+        note={"noteId":note_id,"title":"sample","video":{"media":{"stream":{
+            "h264":[{"masterUrl":link}]}}}}
+        notes={note_id:{"note":note}}
+        for expected in (True,False):
+            body="<script>window.__INITIAL_STATE__="+json.dumps({"note":{"noteDetailMap":notes}})+";</script>"
+            with patch.object(worker,"gateway",return_value=self.reply(body.encode(),url)):
+                if expected:
+                    self.assertEqual(worker.xhs(url),("sample",[link]))
+                else:
+                    with self.assertRaisesRegex(worker.Unavailable,"xhs"):
+                        worker.xhs(url)
+            note["noteId"]="b"*24
+
+    def test_xhs_unavailable(self):
+        with patch.object(worker,"gateway",return_value=self.reply(b"","https://www.xiaohongshu.com/404")):
+            with self.assertRaisesRegex(worker.Unavailable,"xhs"):
+                worker.resolve("https://xhslink.com/o/example")
+
+    def test_douyin_verifies_alternatives(self):
+        a="https://cdn.douyinvod.com/first"
+        b="https://cdn.douyinvod.com/next"
+        result=self.reply({"links":[a,b],"title":"sample"})
+        denied=self.reply({"detail":"media_denied"},status=422)
+        ok=self.reply({"url":b,"mime":"video/mp4","size":512})
+        with patch.object(worker.requests,"post",return_value=result) as post, patch.object(
+                worker,"gateway",side_effect=[denied,ok]):
+            item=worker.resolve("https://www.douyin.com/video/7581466939457883450")
+            self.assertEqual(item["url"],b)
+            self.assertEqual(post.call_args.kwargs["json"],{"id":"7581466939457883450"})
+
+    def test_auth_is_not_retried_as_generic_metadata(self):
+        with patch.object(worker,"extract",side_effect=ValueError("Sign in to confirm")), patch.object(
+                worker,"gateway") as request:
+            with self.assertRaisesRegex(worker.Unavailable,"login"):
+                worker.resolve("https://www.youtube.com/watch?v=example")
+            request.assert_not_called()
+
     def test_allowlist(self):
         for bad in ("http://b23.tv/1","https://b23.tv:8443/x","https://127.0.0.1",
                     "file:///ignored","https://b23.tv.invalid/","https://user@b23.tv/"):

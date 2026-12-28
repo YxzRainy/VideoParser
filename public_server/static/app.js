@@ -142,13 +142,30 @@ $("url").onkeydown=e=>{
   if (e.key==="Enter" && (e.ctrlKey || e.metaKey) && !$("submit").disabled) $("composer").requestSubmit();
 };
 
+function sourceURL(raw) {
+  const link = raw.match(/https?:\/\/[^\s，。；、【】“”"'<>]+/i)?.[0].replace(/[.,;!）]+$/,"");
+  if (!link) {
+    const bv=raw.trim().match(/^BV[a-zA-Z0-9]{10}$/);
+    return bv ? "https://www.bilibili.com/video/"+bv[0]+"/" : "";
+  }
+  try {
+    const u=new URL(link);
+    if (u.protocol==="https:") return link;
+    if (!u.username && !u.password && !u.port &&
+        ["xhslink.com","xhslink.cn","v.douyin.com","b23.tv","youtu.be"].includes(u.hostname)) {
+      return link.replace(/^http:/i,"https:");
+    }
+  } catch {}
+  return "";
+}
+
 $("composer").onsubmit=async e=>{
   e.preventDefault();
   if (!user) return auth("login");
   clearResult();
   const raw = $("url").value;
-  const url = raw.match(/https:\/\/[^\s，。；、【】“”"'<>]+/i)?.[0].replace(/[.,;!）]+$/,"");
-  if (!url) return note("请粘贴包含 https:// 的完整链接。",true);
+  const url = sourceURL(raw);
+  if (!url) return note("请粘贴完整 HTTPS 链接、平台短链或 BV 号。",true);
   const current = user.id;
   $("submit").disabled=true;
   note("正在检查来源和文件大小…");
@@ -231,7 +248,7 @@ $("save").onclick=async ()=>{
   } catch(err) {
     control.abort();
     if (out) await out.abort().catch(()=>{});
-    if (file===data && err.name!=="AbortError") note("浏览器无法直接写入。请点“打开原文件”，在来源站另存。",true);
+    if (file===data && err.name!=="AbortError") note("未能保存。请点“打开原文件”尝试另存。若来源站拒绝访问，请重新解析或使用原站下载功能。",true);
   } finally {
     bar.hidden=true;
     $("save").disabled=false;

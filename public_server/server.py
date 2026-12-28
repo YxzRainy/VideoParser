@@ -202,6 +202,23 @@ def logout(request:Request,response:Response):
     return {}
 
 
+FAILURES = {
+    "login":"来源站要求登录或人机验证。公网版不读取你的登录信息，请在来源站打开作品。",
+    "xhs":"小红书没有返回这篇笔记。请从 App 重新复制完整分享链接，确认未登录也能浏览。",
+    "douyin":"抖音没有在公开页面提供可访问的视频，可能需要验证或登录。",
+    "share":"未识别到单条作品，请使用完整的分享链接或视频页地址。",
+    "permission":"来源站未允许公开下载这条作品。",
+    "split":"来源站只提供了分段或音视频分离的资源，无法直接保存为完整文件。",
+    "gallery":"这篇笔记没有单个可保存的文件，暂不支持多图笔记。",
+    "render":"公开页面加载失败，请稍后重试。",
+    "timeout":"来源站响应超时，请稍后重试。",
+    "media_denied":"已识别作品，但来源站拒绝直连媒体文件。请使用来源站提供的保存功能。",
+    "media_unverified":"已找到候选地址，但无法确认文件类型或大小。",
+    "too_large":"文件超过本站允许的大小。",
+    "unavailable":"没有找到可供浏览器直接保存的公开单文件。",
+}
+
+
 @app.post("/api/resolve")
 def resolve(body: Source,request: Request):
     u = require(request)
@@ -216,7 +233,15 @@ def resolve(body: Source,request: Request):
         raise HTTPException(429,"解析繁忙，请稍后再试")
     try:
         store.charge(u["id"])
-        reply = requests.post(WORKER+"/resolve",json={"url":body.url},timeout=(3,34),allow_redirects=False)
+        reply = requests.post(WORKER+"/resolve",json={"url":body.url},timeout=(3,50),allow_redirects=False)
+        if reply.status_code in (422,429):
+            code = reply.json().get("detail")
+            if not isinstance(code, str):
+                code = "unavailable"
+            if reply.status_code == 429 or code=="busy":
+                raise HTTPException(429,"解析繁忙，请稍后重试")
+            store.record("unavailable")
+            raise HTTPException(422,FAILURES.get(code, FAILURES["unavailable"]))
         reply.raise_for_status()
         result = validate_file(reply.json())
         require(request)

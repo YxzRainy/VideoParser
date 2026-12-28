@@ -19,12 +19,25 @@ services:
     build: {context: ., target: gateway}
     environment: *media
     networks: [fetch, outbound]
+  browser-net:
+    <<: *sandbox
+    build: {context: ., target: browser_net}
+    networks: [browser_out, outbound]
+    mem_limit: 192m
+  renderer:
+    <<: *sandbox
+    build: {context: ., target: renderer}
+    networks: [browser_jobs, browser_out]
+    depends_on: [browser-net]
+    mem_limit: 1g
+    pids_limit: 160
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777"]
   worker:
     <<: *sandbox
     build: {context: ., target: worker}
     environment: *media
-    networks: [jobs, fetch]
-    depends_on: [gateway]
+    networks: [jobs, fetch, browser_jobs]
+    depends_on: [gateway, renderer]
     mem_limit: 768m
   web:
     <<: *sandbox
@@ -51,6 +64,8 @@ services:
     depends_on:
       web: {condition: service_healthy}
 networks:
+  browser_out: {internal: true}
+  browser_jobs: {internal: true}
   fetch: {internal: true}
   jobs: {internal: true}
   entrance: {}

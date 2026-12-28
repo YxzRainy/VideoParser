@@ -2,6 +2,8 @@
 !requirements.txt
 !rules.py
 !gateway.py
+!renderer.py
+!browser_net.py
 !worker.py
 !server.py
 !accounts.py

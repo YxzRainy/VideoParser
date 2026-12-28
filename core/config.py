@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import tempfile
 import threading
 from pathlib import Path
 
@@ -41,7 +43,7 @@ DEFAULTS: dict = {
     # 只留「日期_标题前五字」：{short} 就是标题前五个字，别再加 ID，用户嫌长
     "filename_template": "{date}_{short}",
     "cookie": "",               # 可选：手动粘贴的 Cookie，留空则用浏览器登录态
-    "use_browser_cookies": True,  # 非抖音站点（B站高清、YouTube 等）借用 Chrome 登录态
+    "use_browser_cookies": False,  # 非抖音站点（B站高清、YouTube 等）借用 Chrome 登录态
     "safe_mode": True,          # 保守模式：拟人节奏 + 限流，降低风控概率
     "cooldown_seconds": 30,     # 保守模式下两次抓取之间的冷却
 }
@@ -60,7 +62,12 @@ _lock = threading.RLock()
 
 
 def ensure_dirs() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name == "posix" and DATA_DIR.stat().st_mode & 0o077:
+        DATA_DIR.chmod(0o700)
+    if os.name == "posix" and CONFIG_PATH.is_file() and not CONFIG_PATH.is_symlink():
+        if CONFIG_PATH.stat().st_mode & 0o077:
+            CONFIG_PATH.chmod(0o600)
     BROWSER_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -135,9 +142,14 @@ def _normalize_dir(cfg: dict, migrate_legacy: bool) -> bool:
 
 def _write(cfg: dict) -> dict:
     ensure_dirs()
-    CONFIG_PATH.write_text(
-        json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=DATA_DIR, delete=False) as f:
+        temp = Path(f.name)
+        try:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+            f.close()
+            temp.replace(CONFIG_PATH)
+        finally:
+            temp.unlink(missing_ok=True)
     return cfg
 
 

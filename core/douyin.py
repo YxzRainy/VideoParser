@@ -14,7 +14,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-import requests
+from . import remote
 
 from . import browser as browser_mod
 from .config import DATA_DIR, ensure_dirs
@@ -139,8 +139,8 @@ def resolve_id(url: str) -> tuple[str, str]:
         return direct, f"{DOUYIN}/{kind}/{direct}"
     headers = {"User-Agent": browser_mod.USER_AGENT}
     try:
-        resp = requests.get(url, headers=headers, allow_redirects=True, timeout=15)
-        final = resp.url
+        with remote.get(url, headers=headers, timeout=15) as resp:
+            final = resp.url
     except Exception as exc:
         raise ParseError(f"短链解析失败：{exc}") from exc
     found = extract_id(final)

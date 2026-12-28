@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
+import mimetypes
+import re
 import subprocess
 import sys
 import threading
@@ -17,14 +18,16 @@ import traceback
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from fastapi.exceptions import RequestValidationError
+from core import remote as outbound, security
+from pydantic import BaseModel, Field
 
 from core import browser as browser_mod
 from core import config as cfgmod
@@ -47,7 +50,8 @@ async def lifespan(_app: FastAPI):
         manager.shutdown()
 
 
-app = FastAPI(title="视频下载器", docs_url=None, redoc_url=None, lifespan=lifespan)
+app = FastAPI(title="视频下载器", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
+app.add_middleware(security.LocalOnly)
 app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
 
 LOG_PATH = cfgmod.DATA_DIR / "app.log"
@@ -71,23 +75,28 @@ async def _log_unhandled(request: Request, exc: Exception):
     return JSONResponse({"detail": "服务器内部出错了，详情记在 data/app.log"}, status_code=500)
 
 
-@app.middleware("http")
-async def _revalidate_assets(request, call_next):
-    """页面和静态资源每次都回服务端确认一下。
+@app.exception_handler(RequestValidationError)
+async def invalid_parameters(request, exc):
+    # 不把失败请求里包含的 Cookie 等配置值回显给客户端。
+    return JSONResponse({"detail": "请求参数格式有误"}, status_code=422)
 
-    没有这个头的话，浏览器会按启发式缓存继续用旧的 app.js —— 改完界面
-    刷新还是老样子，很容易以为「改了没用」。加了之后只会多一次 304。
-    """
-    response = await call_next(request)
-    path = request.url.path
-    if path == "/" or path.startswith("/static/"):
-        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+
+@app.get("/robots.txt")
+def robots():
+    return Response("User-agent: *\nDisallow: /\n", media_type="text/plain")
+
+
+@app.post("/api/session")
+def session(request: Request):
+    response = Response(status_code=204)
+    response.set_cookie(f"vp_media_{request.scope['server'][1]}", security.MEDIA_KEY,
+                        path="/api/", httponly=True, samesite="strict")
     return response
 
 
 # ----------------------------------------------------------------- 模型
 class LinkBody(BaseModel):
-    text: str = ""
+    text: str = Field("", max_length=1024 * 1024)
 
 
 class CoverBody(BaseModel):
@@ -124,8 +133,8 @@ class ExportBody(BaseModel):
 
 class DownloadBody(BaseModel):
     export: ExportBody | None = None
-    tokens: list[str] = []
-    sources: dict[str, str] = {}
+    tokens: list[str] = Field(default_factory=list, max_length=MAX_LINKS_PER_JOB)
+    sources: dict[str, str] = Field(default_factory=dict, max_length=MAX_LINKS_PER_JOB)
 
 
 class RetryBody(BaseModel):
@@ -141,7 +150,7 @@ def public_config(config: dict) -> dict:
 @app.get("/api/health")
 def health() -> dict:
     return {"app": "VideoParser", "instance": launcher.INSTANCE,
-            "ready": all((WEB / f).is_file() for f in ("index.html", "style.css", "app.js", "media.js", "icons.svg", "tray.webp", "favicon.svg"))}
+            "ready": all((WEB / f).is_file() for f in ("index.html", "theme.js", "style.css", "app.js", "media.js", "icons.svg", "tray.webp", "favicon.svg"))}
 
 
 # ----------------------------------------------------------------- 页面
@@ -202,7 +211,15 @@ def set_config(body: ConfigBody) -> dict:
         raw = str(patch["download_dir"]).strip()
         if not raw:
             raise HTTPException(400, "下载目录不能为空")
-        path = Path(raw).expanduser()
+        try:
+            path = Path(raw).expanduser()
+            if not path.is_absolute() or "\x00" in raw:
+                raise ValueError
+            path = path.resolve()
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise HTTPException(400, "请选择有效的绝对路径") from exc
+        if path.is_relative_to(ROOT):
+            raise HTTPException(400, "请在项目目录之外保存下载文件")
         if path.exists() and not path.is_dir():
             raise HTTPException(400, "该路径已存在且不是文件夹")
         try:
@@ -213,8 +230,8 @@ def set_config(body: ConfigBody) -> dict:
     if "filename_template" in patch:
         template = str(patch["filename_template"]).strip()
         patch["filename_template"] = template or cfgmod.DEFAULTS["filename_template"]
-    if patch.get("use_browser_cookies") and not cfgmod.load().get("use_browser_cookies"):
-        # 用户重新打开开关，说明想再试一次浏览器 Cookie（可能刚在钥匙串里点了允许）
+    if "use_browser_cookies" in patch and patch["use_browser_cookies"] != cfgmod.load().get("use_browser_cookies"):
+        # 切换开关时清除上次导出状态。
         ytdlp_engine.reset_cookies()
     return public_config(cfgmod.save(patch))
 
@@ -243,6 +260,35 @@ def sources() -> dict:
             "trailing": sites.TRAILING, "limit": parsermod.MAX_LINKS}
 
 
+def _preview_item(item):
+    """仅传给浏览器当前解析结果中的媒体引用，代理不接受任意网址。"""
+    payload = parsermod.parsed.get(item["token"])
+    if payload is None:
+        return {**item, "cover": "", "audio": "", "thumbs": []}
+    refs = {}
+    result = dict(item)
+    for key in ("audio", "cover"):
+        if item.get(key):
+            refs[key] = item[key]
+            result[key] = item["token"] + "." + key
+    if item.get("thumbs"):
+        result["thumbs"] = []
+        for i, url in enumerate(item["thumbs"]):
+            refs[str(i)] = url
+            result["thumbs"].append(item["token"] + "." + str(i))
+    payload["preview_refs"] = refs
+    return result
+
+
+def _preview_url(ref, *, audio=False):
+    token, _, key = ref.partition(".")
+    payload = parsermod.parsed.get(token) or {}
+    url = payload.get("preview_refs", {}).get(key)
+    if not url or (key == "audio") != audio:
+        raise HTTPException(410, "预览已过期，请重新解析")
+    return url
+
+
 @app.post("/api/parse")
 def parse_links(body: LinkBody) -> dict:
     """只解析，不下载。返回每条链接的封面/标题/作者，等用户点「下载」。"""
@@ -253,6 +299,7 @@ def parse_links(body: LinkBody) -> dict:
         result = parsermod.parse_text(text, cfgmod.load())
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(500, f"解析失败：{exc}") from exc
+    result["items"] = [_preview_item(item) for item in result["items"]]
     return result
 
 
@@ -267,6 +314,8 @@ def parse_stream(body: LinkBody) -> StreamingResponse:
     def gen():
         try:
             for event in parsermod.iter_parse(text, cfg):
+                if event.get("type") == "item":
+                    event["item"] = _preview_item(event["item"])
                 yield (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
         except Exception as exc:  # noqa: BLE001
             payload = {"type": "error", "done": 0, "total": 0,
@@ -333,27 +382,10 @@ THUMB_TTL = 1800
 THUMB_BYTES = 8 * 1024 * 1024
 
 
-def _safe_remote(url: str, label: str = "封面") -> str:
-    url = (url or "").strip()
-    if not url.lower().startswith(("http://", "https://")):
-        raise HTTPException(400, f"{label}地址不合法")
-    host = (urlparse(url).hostname or "").lower()
-    if not host or host == "localhost" or host.endswith(".local"):
-        raise HTTPException(400, f"{label}地址不合法")
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return url
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-        raise HTTPException(400, f"{label}地址不合法")
-    return url
-
-
 @app.get("/api/thumb")
 def thumb(u: str) -> Response:
-    # FastAPI 已经把查询参数解码过了，这里绝不能再 unquote 一次：
-    # 抖音的 x-signature 里带 %2F，二次解码会把签名改坏，直接 403。
-    url = _safe_remote(u)
+    # 浏览器只持有引用，带签名的图片地址按原样留在解析缓存中。
+    url = _preview_url(u)
     with _THUMB_LOCK:
         hit = _THUMB_CACHE.get(url)
         if hit and time.time() - hit[2] < THUMB_TTL:
@@ -367,7 +399,7 @@ def thumb(u: str) -> Response:
     referer = "https://www.xiaohongshu.com/" if host.endswith(".xhscdn.com") else "https://www.douyin.com/"
     for extra in ({}, {"Referer": referer}):
         try:
-            with requests.get(url, headers={**headers, **extra}, timeout=8, stream=True) as resp:
+            with outbound.get(url, headers={**headers, **extra}, timeout=8) as resp:
                 ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 if resp.status_code != 200 or not ctype.startswith("image/"):
                     continue
@@ -380,11 +412,13 @@ def thumb(u: str) -> Response:
         except requests.RequestException:
             # 部分图床在响应头返回后断开连接，重试时也需要覆盖读取过程。
             continue
-        if not body:
+        ext = imagefetch.image_format(body[:16])
+        if not ext:
             continue
+        ctype = mimetypes.types_map.get(ext) or "image/" + ext[1:]
         with _THUMB_LOCK:
             _THUMB_CACHE[url] = (body, ctype, time.time())
-            if len(_THUMB_CACHE) > THUMB_MAX:
+            while len(_THUMB_CACHE) > THUMB_MAX or sum(len(row[0]) for row in _THUMB_CACHE.values()) > 64 * 1024 * 1024:
                 oldest = min(_THUMB_CACHE, key=lambda k: _THUMB_CACHE[k][2])
                 _THUMB_CACHE.pop(oldest, None)
         return Response(body, media_type=ctype, headers={"Cache-Control": "max-age=1800"})
@@ -436,9 +470,9 @@ def subtitle(token: str, lang: str):
         if track.get("data"):
             data = track["data"].encode()
         else:
-            url = _safe_remote(track["url"], "字幕")
+            url = track["url"]
             headers = {"User-Agent": browser_mod.USER_AGENT, "Referer": payload["url"]}
-            with requests.get(url, headers=headers, stream=True, timeout=15) as resp:
+            with outbound.get(url, headers=headers, timeout=15) as resp:
                 resp.raise_for_status()
                 data = bytearray()
                 for chunk in resp.iter_content(65536):
@@ -464,13 +498,12 @@ def video_preview(token: str, request: Request, sound: bool = False, remote: boo
     local = media.original(payload)
     if local and not remote and not sound:
         return FileResponse(local)
-    for raw, headers in media.video_streams(payload, sound):
-        url = _safe_remote(raw, "视频")
+    for url, headers in media.video_streams(payload, sound):
         headers = {"User-Agent": browser_mod.USER_AGENT, **headers, "Accept-Encoding": "identity"}
         if request.headers.get("range"):
             headers["Range"] = request.headers["range"]
         try:
-            resp = requests.get(url, headers=headers, timeout=(8, 30), stream=True)
+            resp = outbound.get(url, headers=headers, timeout=(8, 30))
         except requests.RequestException:
             continue
         ctype = resp.headers.get("Content-Type", "").split(";")[0].lower()
@@ -499,13 +532,13 @@ def audio_proxy(u: str, request: Request) -> StreamingResponse:
     而浏览器不给 <audio> 改 Referer（设 referrerPolicy 也不生效），所以由后端去取
     —— 后端不带 Referer。Range 原样转过去，试听时才能拖动进度条。
     """
-    url = _safe_remote(u, "音源")
-    headers = {"User-Agent": browser_mod.USER_AGENT, "Accept": "*/*"}
+    url = _preview_url(u, audio=True)
+    headers = {"User-Agent": browser_mod.USER_AGENT, "Accept": "*/*", "Accept-Encoding": "identity"}
     rng = request.headers.get("range")
     if rng:
         headers["Range"] = rng
     try:
-        resp = requests.get(url, headers=headers, timeout=15, stream=True)
+        resp = outbound.get(url, headers=headers, timeout=15)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, f"音源取不到：{exc}") from exc
     if resp.status_code not in (200, 206):
@@ -513,6 +546,12 @@ def audio_proxy(u: str, request: Request) -> StreamingResponse:
         raise HTTPException(502, "音源取不到")
 
     ctype = (resp.headers.get("Content-Type") or "audio/mp4").split(";")[0].strip()
+    ctype = ctype.lower()
+    if ctype in ("video/mp4", "application/octet-stream"):
+        ctype = "audio/mp4"
+    if not re.fullmatch(r"audio/[a-z0-9.+-]+", ctype):
+        resp.close()
+        raise HTTPException(502, "来源未返回音频")
     out = {"Accept-Ranges": resp.headers.get("Accept-Ranges") or "bytes"}
     for key in ("Content-Range", "Content-Length"):
         if resp.headers.get(key):
@@ -667,7 +706,12 @@ def pick_folder() -> dict:
 def open_folder(payload: dict | None = None) -> dict:
     cfg = cfgmod.load()
     target = (payload or {}).get("path") or ""
-    path = Path(target).expanduser() if target else None
+    if not isinstance(target, str) or "\x00" in target:
+        raise HTTPException(400, "路径不合法")
+    path = Path(target) if target else None
+    if path and (not path.is_absolute() or
+                 (path != cfgmod.download_root(cfg) and not store.has_download_path(str(path)))):
+        raise HTTPException(403, "只允许定位下载目录或已下载的作品")
     # 没给路径（或给的路径已经被删/被挪走）：优先落到最近下载的那个文件上。
     # 直接开 download_root 会把人丢进 Downloads 那一百多个杂物里，找不着刚下的东西。
     if path is not None and not path.exists():
@@ -685,6 +729,8 @@ def open_folder(payload: dict | None = None) -> dict:
         if path is None:
             path = cfgmod.download_root(cfg)
     # 给的是文件就顺手选中它 —— 只开目录等于让用户自己在几十个文件里翻
+    if path.is_symlink() or not (path.is_dir() or path.is_file()):
+        raise HTTPException(403, "无法定位此路径")
     reveal = path.is_file()
     if reveal:
         # 文件所在的那一层才是用户想看的目录
@@ -693,7 +739,7 @@ def open_folder(payload: dict | None = None) -> dict:
         folder = path
     try:
         if sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", str(path)] if reveal else ["open", str(folder)])
+            subprocess.Popen(["open", "-R", str(path)] if reveal else ["open", "-a", "Finder", str(folder)])
         elif sys.platform.startswith("win"):
             subprocess.Popen(["explorer", f"/select,{path}"] if reveal else ["explorer", str(folder)])
         else:
@@ -737,7 +783,15 @@ if __name__ == "__main__":
         cfgmod.ensure_dirs()
         with launcher.bind_server(options.port) as sock:
             port = sock.getsockname()[1]
+            launcher.save_key(port, security.ACCESS_KEY)
             launcher.PORT_FILE.write_text(str(port))
-            print(f"视频下载器 → http://{launcher.HOST}:{port}/", flush=True)
-            server = uvicorn.Server(uvicorn.Config(app, host=launcher.HOST, port=port, log_level="warning"))
-            server.run(sockets=[sock])
+            if sys.stdout.isatty():
+                print(f"视频下载器 → {launcher.local_url(port)}", flush=True)
+            server = uvicorn.Server(uvicorn.Config(
+                app, host=launcher.HOST, port=port, log_level="warning", server_header=False,
+                access_log=False, proxy_headers=False, limit_concurrency=80,
+            ))
+            try:
+                server.run(sockets=[sock])
+            finally:
+                launcher.key_path(port).unlink(missing_ok=True)

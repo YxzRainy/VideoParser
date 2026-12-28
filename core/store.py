@@ -152,6 +152,12 @@ def counts() -> dict:
     return {"clips": len(known), "bytes": total}
 
 
+def has_download_path(path: str) -> bool:
+    with _lock:
+        return _db().execute("SELECT 1 FROM history WHERE path=? AND status='done' LIMIT 1",
+                             (path,)).fetchone() is not None
+
+
 def recent(limit: int = 30) -> list[dict]:
     with _lock:
         rows = _db().execute(

@@ -5,16 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
 <title>视频下载器</title>
-<script>
-  // 在首帧之前定好主题，避免深色下先闪一下白屏
-  (function () {
-    var saved = null;
-    try { saved = localStorage.getItem("vd-theme"); } catch (e) {}
-    var dark = saved ? saved === "dark"
-      : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
-  })();
-</script>
+<script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -274,7 +265,7 @@
         <input id="cfgSafe" type="checkbox" /><i class="switch"></i>
       </label>
       <label class="switch-row">
-        <span><b>使用 Chrome 登录态</b><em>部分站点需登录，首次使用可能请求钥匙串授权</em></span>
+        <span><b>使用 Chrome 登录态</b><em>仅在需要登录时开启，Chrome Cookie 会缓存在本机</em></span>
         <input id="cfgCookies" type="checkbox" /><i class="switch"></i>
       </label>
       <p class="panel-hint warn hidden" id="cookieHint"></p>

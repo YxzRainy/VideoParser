@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from . import remote, sites
+
 import hashlib
 import os
 import re
@@ -250,6 +252,7 @@ def progressive(info: dict) -> list[dict]:
 
 def probe(url: str, cfg: dict, *, expand=0) -> dict:
     """只解析不下载：拿到标题/作者/封面/时长，给页面做预览用。"""
+    remote.resolve(url)
     try:
         import yt_dlp
     except Exception as exc:  # pragma: no cover
@@ -267,7 +270,7 @@ def probe(url: str, cfg: dict, *, expand=0) -> dict:
         "retries": 1,
         "http_headers": {"User-Agent": UA},
     }
-    if cfg.get("use_browser_cookies", True):
+    if cfg.get("use_browser_cookies", False) and sites.detect(url)[0] != "generic":
         jar = _cookie_file()
         if jar is not None:
             opts["cookiefile"] = str(jar)
@@ -334,6 +337,7 @@ def download(url: str, root: Path, cfg: dict, on_progress=None,
     on_progress(percent, downloaded, total)
     on_meta({title,author,id})  在拿到元数据后回调一次
     """
+    remote.resolve(url)
     try:
         import yt_dlp
     except Exception as exc:  # pragma: no cover
@@ -407,7 +411,10 @@ def download(url: str, root: Path, cfg: dict, on_progress=None,
     }
     if ffmpeg:
         opts["merge_output_format"] = "mp4"
-    if not prepared and cfg.get("use_browser_cookies", True):
+    if prepared:
+        for fmt_info in prepared.get("formats", []):
+            remote.resolve(fmt_info.get("url", ""))
+    if not prepared and cfg.get("use_browser_cookies", False) and sites.detect(url)[0] != "generic":
         # 统一走「子进程导出 + 缓存」的 Cookie 文件：避免 yt-dlp 自己去读钥匙串时卡死
         jar = _cookie_file()
         if jar is not None:

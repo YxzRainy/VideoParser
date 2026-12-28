@@ -77,7 +77,7 @@ def _source(payload, cfg, tmp, progress, cancel, audio_only):
 
 
 def _convert(args, cancel, error):
-    with subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *args],
+    with subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file,pipe", *args],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
         try:
             while proc.poll() is None:

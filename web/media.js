@@ -223,7 +223,7 @@ function bindSubtitles(item) {
     const lang = select.value;
     select.value = "";
     try {
-      const res = await fetch("/api/subtitles/"+item.token+"/"+encodeURIComponent(lang));
+      const res = await localFetch("/api/subtitles/"+item.token+"/"+encodeURIComponent(lang));
       if (!res.ok) throw new Error("字幕下载失败，请重新解析");
       const a = document.createElement("a");
       a.href = URL.createObjectURL(await res.blob());

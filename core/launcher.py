@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import time
+import tempfile
 import webbrowser
 from pathlib import Path
 
@@ -17,7 +18,22 @@ ROOT = Path(__file__).resolve().parent.parent
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8800
 PORT_FILE = ROOT / "data" / "server.port"
-INSTANCE = hashlib.sha256(str(ROOT).encode()).hexdigest()[:16]
+INSTANCE = hashlib.sha256((str(ROOT) + ":local-v2").encode()).hexdigest()[:16]
+
+
+def key_path(port):
+    return PORT_FILE.with_name(f"access-{port}.key")
+
+
+def save_key(port, key):
+    with tempfile.NamedTemporaryFile(mode="w", dir=PORT_FILE.parent, delete=False) as f:
+        f.write(key)
+    Path(f.name).replace(key_path(port))
+
+
+def local_url(port):
+    key = key_path(port).read_text().strip()
+    return f"http://{HOST}:{port}/#access={key}"
 
 
 def arguments():
@@ -99,8 +115,11 @@ def start_background(preferred: int) -> int:
 
 def launch(args) -> None:
     port = start_background(args.port)
-    url = f"http://{HOST}:{port}/"
-    print(f"视频下载器已就绪 → {url}")
+    url = local_url(port)
+    if not args.desktop and sys.stdout.isatty():
+        print(f"视频下载器已就绪 → {url}")
+    else:
+        print(f"视频下载器已就绪 → http://{HOST}:{port}/")
     if args.desktop:
         webbrowser.open(url)
 

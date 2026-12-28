@@ -16,7 +16,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import parse_qs, urlparse
 
-from . import imagefetch, qishui, sites, store, ytdlp_engine
+from . import imagefetch, qishui, sites, store, ytdlp_engine, remote
 from .douyin import DouyinClient
 from .downloader import DownloadFailed
 
@@ -34,7 +34,7 @@ class ParsedStore:
         self._limit = limit
 
     def put(self, payload: dict) -> str:
-        token = uuid.uuid4().hex[:12]
+        token = uuid.uuid4().hex
         with self._lock:
             self._data[token] = payload
             while len(self._data) > self._limit:
@@ -270,6 +270,8 @@ def parse_text(text: str, cfg: dict, on_progress=None) -> dict:
 
 
 def _one(url: str, code: str, label: str, cfg: dict, client: DouyinClient) -> dict:
+    if code in ("qishui", "douyin") or imagefetch.is_image_url(url):
+        remote.resolve(url)
     if code == "qishui":
         track = qishui.fetch(url, cfg)
         token = parsed.put({"type": "qishui", "track": track, "code": code, "url": url,
@@ -328,7 +330,7 @@ def _one(url: str, code: str, label: str, cfg: dict, client: DouyinClient) -> di
                 raise DownloadFailed("小红书笔记暂时无法访问，请检查分享链接")
         except DownloadFailed as reason:
             # 保留已有的登录态解析路径。登录页和错误页不允许回退到整页搜图。
-            if not cfg.get("use_browser_cookies", True) or not ytdlp_engine.cookies_usable():
+            if not cfg.get("use_browser_cookies", False) or not ytdlp_engine.cookies_usable():
                 raise
             try:
                 info = ytdlp_engine.probe(url, cfg)

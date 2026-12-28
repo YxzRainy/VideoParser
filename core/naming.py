@@ -93,6 +93,8 @@ _claimed: set[str] = set()
 
 @contextmanager
 def reserve(base: Path, stem: str, suffix: str = "", keep: str | None = None):
+    if not stem or stem in (".", "..") or any(c in stem + suffix for c in ("/", "\\", "\0")):
+        raise ValueError("文件名不合法")
     base.mkdir(parents=True, exist_ok=True)
     with _name_lock:
         index = 1
@@ -100,7 +102,7 @@ def reserve(base: Path, stem: str, suffix: str = "", keep: str | None = None):
             label = stem if index == 1 else f"{stem}_{index}"
             path = base / (label + suffix)
             key = unicodedata.normalize("NFC", os.path.abspath(path)).casefold()
-            if key not in _claimed and (not path.exists() or (keep and Path(keep) == path)):
+            if key not in _claimed and not path.is_symlink() and (not path.exists() or (keep and Path(keep) == path)):
                 _claimed.add(key)
                 break
             index += 1

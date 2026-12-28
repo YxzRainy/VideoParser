@@ -56,8 +56,34 @@ allowMotion.addEventListener("change", () => {
 });
 
 /* ------------------------------------------------------------ 基础工具 */
-async function api(path, options = {}) {
+// 启动器把本次服务的访问密钥放在片段里，移除后只在当前标签页保留。
+const accessKey = (() => {
+  const key = new URLSearchParams(location.hash.slice(1)).get("access");
+  if (key) history.replaceState(null, "", location.pathname);
+  try {
+    if (key) sessionStorage.setItem("vp-access", key);
+    return key || sessionStorage.getItem("vp-access") || "";
+  } catch (_) { return key || ""; }
+})();
+
+function locked() {
+  const bar = $("#connBar");
+  bar.textContent = "访问凭证已失效或缺失，请双击「启动下载器.command」重新打开，或使用终端显示的完整链接。";
+  bar.classList.remove("hidden");
+  $(".app").inert = true;
+}
+
+async function localFetch(path, options = {}) {
   const res = await fetch(path, {
+    ...options, mode: "same-origin", redirect: "error",
+    headers: {...options.headers, "X-VideoParser-Key": accessKey},
+  });
+  if (res.status === 401) locked();
+  return res;
+}
+
+async function api(path, options = {}) {
+  const res = await localFetch(path, {
     headers: { "Content-Type": "application/json" },
     ...options,
   });
@@ -1019,9 +1045,10 @@ async function startParse(retry = null) {
     }
   };
   try {
-    const res = await fetch("/api/parse/stream",{
+    const res = await localFetch("/api/parse/stream",{
       method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text}),signal:controller.signal,
     });
+    if (res.status === 429) throw new Error("解析过于频繁，请稍后再试");
     if (!res.ok || !res.body) throw new Error("解析服务暂时不可用");
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
@@ -1646,7 +1673,7 @@ function openSettings() {
   $("#cfgCooldown").value = cfg.cooldown_seconds != null ? cfg.cooldown_seconds : 30;
   $("#cfgTemplate").value = cfg.filename_template || "{date}_{short}";
   $("#cfgSafe").checked = !!cfg.safe_mode;
-  $("#cfgCookies").checked = cfg.use_browser_cookies !== false;
+  $("#cfgCookies").checked = cfg.use_browser_cookies === true;
   $("#cfgHeadless").checked = !cfg.headless;
   $("#cfgImages").checked = !!cfg.download_images;
   $("#cfgMeta").checked = !!cfg.save_metadata;
@@ -1802,7 +1829,7 @@ function bind() {
   $("#cfgSave").addEventListener("click", saveSettings);
   $("#openFolder").addEventListener("click", openDownloadDir);
   $$("[data-close]").forEach((el) => el.addEventListener("click", closeSettings));
-  $$("[data-open-dir]").forEach((btn) => btn.addEventListener("click", () => openFolder($("#cfgDir").value.trim())));
+  $$("[data-open-dir]").forEach((btn) => btn.addEventListener("click", () => openDownloadDir()));
 
   $("#linkInput").addEventListener("keydown", (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
@@ -1875,6 +1902,14 @@ async function pollJobs() {
 }
 
 async function boot() {
+  if (!accessKey) return locked();
+  try {
+    await api("/api/session", {method:"POST"});
+  } catch (err) {
+    $("#connBar").classList.remove("hidden");
+    if (!$(".app").inert) setTimeout(boot, 3000);
+    return;
+  }
   applyTheme(currentTheme(), false);  // 同步按钮文案与无障碍状态
   bind();
   restoreAutoDownload();

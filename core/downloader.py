@@ -11,7 +11,7 @@ from pathlib import Path
 
 import requests
 
-from . import naming, store
+from . import naming, store, remote
 
 CHUNK = 256 * 1024
 BAD_CHARS = re.compile(r'[\\/:*?"<>|\r\n\t]+')
@@ -70,13 +70,14 @@ def download_file(url: str, dest: Path, headers: dict,
     part = dest.with_name(f".{dest.name}.{fingerprint}.part")
 
     for attempt in range(2):
+        if part.is_symlink():
+            raise DownloadFailed("临时文件路径异常")
         existing = part.stat().st_size if part.exists() else 0
         req_headers = {"Accept-Encoding": "identity", **headers}
         if existing:
             req_headers["Range"] = f"bytes={existing}-"
         try:
-            with requests.get(url, headers=req_headers, stream=True,
-                              timeout=(10, 60), allow_redirects=True) as resp:
+            with remote.get(url, headers=req_headers, timeout=(10, 60)) as resp:
                 if resp.status_code == 416:
                     if existing and attempt == 0:
                         part.unlink(missing_ok=True)

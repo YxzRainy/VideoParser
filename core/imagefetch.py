@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import requests
 
-from . import naming, sites, store, xhs
+from . import naming, sites, store, xhs, remote
 from .downloader import stopped, Cancelled, DownloadFailed, download_file, safe_name, build_stem
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".apng", ".heic"}
@@ -289,27 +289,29 @@ def probe_page(url: str, headers: dict | None = None) -> dict | None:
     request_headers.setdefault("Accept-Language", "zh-CN,zh;q=0.9")
     request_headers["Accept"] = "text/html,application/xhtml+xml,image/*;q=0.8,*/*;q=0.5"
     try:
-        resp = requests.get(url, headers=request_headers, timeout=(10, 30),
-                            allow_redirects=True)
+        with remote.get(url, headers=request_headers, timeout=(10, 30)) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if resp.status_code != 200:
+                return None
+            if ctype.startswith("image/"):
+                return {"url": url, "images": [resp.url], "title": Path(urlparse(url).path).stem or "图片",
+                        "ext": ext_for(resp.url, ctype)}
+            if "html" not in ctype and "xml" not in ctype:
+                return None
+            body = bytearray()
+            for chunk in resp.iter_content(65536):
+                body.extend(chunk)
+                if len(body) > 8 * 1024 * 1024:
+                    return None
     except requests.RequestException:
         return None
-    ctype = (resp.headers.get("Content-Type") or "").lower()
-    if resp.status_code != 200:
-        return None
-
-    if ctype.startswith("image/"):
-        # 没有扩展名的图床链接（?imageView2/… 之类）也走这里
-        return {"url": url, "images": [resp.url], "title": Path(urlparse(url).path).stem or "图片",
-                "ext": ext_for(resp.url, ctype)}
-
-    if "html" not in ctype and "xml" not in ctype:
-        return None
-
-    # 不少站点不声明 charset，requests 会退回 ISO-8859-1，中文标题会变乱码
-    if not resp.encoding or resp.encoding.lower() in ("iso-8859-1", "latin-1"):
-        resp.encoding = resp.apparent_encoding or "utf-8"
-
-    html = resp.text
+    encoding = resp.encoding or "utf-8"
+    if encoding.lower() in ("iso-8859-1", "latin-1"):
+        encoding = "utf-8"
+    try:
+        html = body.decode(encoding, "replace")
+    except (LookupError, UnicodeError):
+        html = body.decode("utf-8", "replace")
     if sites.detect(url)[0] == "xhs" or sites.detect(resp.url)[0] == "xhs":
         return xhs.extract_note(url, resp.url, html)
     images = extract_images(html, resp.url, url)

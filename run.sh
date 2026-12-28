@@ -20,7 +20,7 @@ if ! "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; th
   "$BASE_PY" -m venv .venv
 fi
 
-if ! "$PY" -c "import fastapi, uvicorn, playwright, requests, yt_dlp" >/dev/null 2>&1; then
+if ! "$PY" -c "import fastapi, uvicorn, playwright, requests, yt_dlp; assert hasattr(requests.adapters.HTTPAdapter, 'build_connection_pool_key_attributes')" >/dev/null 2>&1; then
   echo "正在安装依赖…"
   "$PY" -m pip install -q -r requirements.txt
 fi

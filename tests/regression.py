@@ -359,7 +359,8 @@ class Review(unittest.TestCase):
         r.encoding = 'utf-8'
         r._content = ('<meta property="og:image" content="/site.png">'
                       '<script>window.__INITIAL_STATE__=' + json.dumps(state) + '</script>').encode()
-        with patch.object(requests, 'get', return_value=r):
+        r._content_consumed = True
+        with patch.object(remote, 'get', return_value=r):
             return parse.parse_text('https://xhslink.cn/o/mockShare', self.cfg)
 
     def test_xhs_rejects_non_note_pages(self):
@@ -411,7 +412,8 @@ class Review(unittest.TestCase):
         def fail(_size):
             raise requests.exceptions.ChunkedEncodingError('interrupted')
         interrupted.iter_content = fail
-        with patch.object(requests, 'get', side_effect=[interrupted, response()]) as get:
+        with patch.object(remote, 'get', side_effect=[interrupted, response()]) as get, \
+             patch.object(app, '_preview_url', return_value='https://i.xhscdn.com/test.png'):
             self.assertEqual(app.thumb('https://i.xhscdn.com/test.png').body, BLUE)
             self.assertEqual(get.call_count, 2)
 
@@ -426,6 +428,115 @@ class Review(unittest.TestCase):
         self.assertEqual(track['audio_url'], src)
         self.assertEqual({k: track[k] for k in metadata}, metadata)
         page.close.assert_called_once()
+
+    def test_remote_address_policy(self):
+        for url in ("file:///ignored", "http://localhost", "http://127.0.0.1",
+                    "http://[::1]", "https://[::ffff:10.0.0.1]", "https://192.168.0.1",
+                    "http://169.254.169.254", "https://name@example.org"):
+            with self.subTest(url=url), self.assertRaises(remote.Blocked):
+                resolve_public(url)
+        rows = [(0, 0, 0, "", (ip, 443)) for ip in ("93.184.216.34", "10.0.0.1")]
+        with patch.object(remote.socket, "getaddrinfo", return_value=rows):
+            with self.assertRaises(remote.Blocked):
+                resolve_public("https://mock.example")
+
+    def test_redirect_policy(self):
+        redirect = requests.Response()
+        redirect.status_code = 302
+        redirect.headers["Location"] = "http://127.0.0.1/private"
+        redirect._content_consumed = True
+        with patch.object(remote._PinnedAdapter, "send", autospec=True,
+                          side_effect=[redirect, remote.Blocked("blocked")]) as send:
+            with self.assertRaises(remote.Blocked):
+                remote.get("https://www.douyin.com/", headers={"Cookie":"fixture"}, timeout=1)
+            self.assertNotIn("Cookie", send.call_args.args[1].headers)
+        with self.assertRaises(remote.Blocked):
+            remote.get("http://127.0.0.1/private", headers={}, timeout=1)
+
+    def test_media_refs_are_scoped(self):
+        token = parse.parsed.put({"type":"image"})
+        item = app._preview_item(dict(token=token, cover=base+"one", audio=base+"two"))
+        self.assertEqual(app._preview_url(item["cover"]), base+"one")
+        with self.assertRaises(app.HTTPException):
+            app._preview_url(item["audio"])
+        with self.assertRaises(app.HTTPException):
+            app._preview_url(base+"one")
+        parse.parsed.drop(token)
+        with self.assertRaises(app.HTTPException):
+            app._preview_url(item["cover"])
+
+    def test_restricted_open(self):
+        with patch.object(app.subprocess, "Popen") as proc:
+            with self.assertRaises(app.HTTPException) as ctx:
+                app.open_folder({"path": str(tmp / "data")})
+            self.assertEqual(ctx.exception.status_code, 403)
+            proc.assert_not_called()
+            app.open_folder({"path": str(out)})
+            proc.assert_called_once()
+
+    def test_audio_rejects_html(self):
+        response = requests.Response()
+        response.status_code = 200
+        response.headers["Content-Type"] = "text/html"
+        response._content_consumed = True
+        with patch.object(app, "_preview_url", return_value=base), patch.object(remote, "get", return_value=response):
+            with self.assertRaises(app.HTTPException) as ctx:
+                app.audio_proxy("test", Mock(headers={}))
+            self.assertEqual(ctx.exception.status_code, 502)
+
+    def test_local_access(self):
+        import uvicorn
+        import socket
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        origin = "http://127.0.0.1:" + str(sock.getsockname()[1])
+        srv = uvicorn.Server(uvicorn.Config(app.app, lifespan="off", log_level="error",
+                                           access_log=False, proxy_headers=False, loop="asyncio"))
+        thread = threading.Thread(target=srv.run, kwargs={"sockets":[sock]}, daemon=True)
+        thread.start()
+        try:
+            for _ in range(100):
+                if srv.started:
+                    break
+                time.sleep(.04)
+            self.assertTrue(srv.started)
+            with requests.Session() as client:
+                client.trust_env = False
+                def call(path, method="GET", **kwargs):
+                    return client.request(method, origin + path, timeout=4, **kwargs)
+                home = call("/")
+                self.assertEqual(home.status_code, 200)
+                self.assertIn("frame-ancestors 'none'", home.headers["Content-Security-Policy"])
+                self.assertNotIn(app.security.ACCESS_KEY, home.text)
+                self.assertEqual(call("/api/status").status_code, 401)
+                self.assertEqual(call("/api/health").status_code, 200)
+                client.headers.update({"X-VideoParser-Key":app.security.ACCESS_KEY})
+                for header in ({"Origin":"https://example.org"}, {"Host":"example.org"},
+                               {"Sec-Fetch-Site":"cross-site"}, {"X-Forwarded-For":"127.0.0.1"}):
+                    self.assertEqual(call("/api/config", headers=header).status_code, 403)
+                self.assertEqual(call("/api/config").status_code, 200)
+                self.assertEqual(call("/openapi.json").status_code, 404)
+                self.assertEqual(call("/api/thumb?u=test").status_code, 401)
+                self.assertEqual(call("/api/session", "POST", json={}).status_code, 204)
+                self.assertEqual(call("/api/thumb?u=test").status_code, 410)
+                self.assertEqual(call("/api/config", "POST", data="{}").status_code, 415)
+                with patch.object(app.security, "MAX_BODY", 80):
+                    for body in (b"x"*81, iter([b"x"*40, b"y"*41])):
+                        self.assertEqual(call("/api/config", "POST", data=body,
+                            headers={"Content-Type":"application/json"}).status_code, 413)
+                r = call("/api/parse/stream", "POST", json={"text":base+"thumb.png"})
+                self.assertEqual(r.status_code, 200)
+                item = json.loads(r.text.splitlines()[-1])["item"]
+                self.assertEqual(call("/api/thumb?u="+item["cover"]).content, BLUE)
+                for _ in range(29):
+                    self.assertEqual(call("/api/parse", "POST", json={}).status_code, 400)
+                self.assertEqual(call("/api/parse/stream", "POST", json={}).status_code, 429)
+                client.headers.clear()
+                self.assertEqual(call("/api/config").status_code, 401)
+        finally:
+            srv.should_exit = True
+            thread.join(5)
+            sock.close()
 
     def test_preserve_template(self):
         before = config.DEFAULTS['filename_template']
@@ -542,13 +653,18 @@ if __name__ == '__main__':
         os.chdir(tmp)
         sys.path.insert(0, str(tmp))
         import app
-        from core import config, downloader, imagefetch, parse, pipeline, store
+        from core import config, downloader, imagefetch, parse, pipeline, store, remote
         from core.jobs import Job
         assert config.DATA_DIR == tmp / 'data'
         config.CONFIG_PATH.write_text(json.dumps(dict(config_version=config.CONFIG_VERSION,
             download_dir=str(out), use_browser_cookies=False)), encoding='utf-8')
         with ThreadingHTTPServer(('127.0.0.1', 0), LocalSource) as server:
             base = f'http://127.0.0.1:{server.server_port}/'
+            # 只在测试进程内允许这个随机端口的临时数据源。
+            resolve_public = remote.resolve
+            def fixture_address(url):
+                return "127.0.0.1" if url.startswith(base) else resolve_public(url)
+            remote.resolve = fixture_address
             server.barrier = threading.Barrier(2)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:

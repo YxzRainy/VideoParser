@@ -1,0 +1,12 @@
+{
+	admin off
+}
+:8080 {
+	request_body {
+		max_size 16KB
+	}
+	reverse_proxy web:8080 {
+		header_up X-Edge-Key {$EDGE_TOKEN}
+		header_up X-Client-IP 127.0.0.1
+	}
+}

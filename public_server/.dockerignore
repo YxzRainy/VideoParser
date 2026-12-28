@@ -1,0 +1,9 @@
+*
+!requirements.txt
+!rules.py
+!gateway.py
+!worker.py
+!server.py
+!accounts.py
+!static
+!static/**

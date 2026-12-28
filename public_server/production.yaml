@@ -1,0 +1,13 @@
+services:
+  web:
+    environment:
+      ORIGIN: https://${DOMAIN:?missing domain}
+      TURNSTILE_SITE: ${TURNSTILE_SITE:?missing site key}
+      TURNSTILE_SECRET: ${TURNSTILE_SECRET:?missing secret}
+      EDGE_TOKEN: ${EDGE_TOKEN:?missing edge key}
+  edge:
+    environment:
+      DOMAIN: ${DOMAIN:?missing domain}
+      EDGE_TOKEN: ${EDGE_TOKEN:?missing edge key}
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro"]
+    ports: ["80:80", "443:443"]

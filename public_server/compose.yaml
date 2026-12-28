@@ -1,0 +1,61 @@
+name: videoparser
+x-sandbox: &sandbox
+  restart: unless-stopped
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777"]
+  pids_limit: 60
+  cpus: 1.0
+  mem_limit: 512m
+  logging:
+    options: {max-size: "5m", max-file: "3"}
+x-media: &media
+  MAX_MIB: ${MAX_MIB:-512}
+  MEDIA_HOSTS: ${MEDIA_HOSTS:-}
+services:
+  gateway:
+    <<: *sandbox
+    build: {context: ., target: gateway}
+    environment: *media
+    networks: [fetch, outbound]
+  worker:
+    <<: *sandbox
+    build: {context: ., target: worker}
+    environment: *media
+    networks: [jobs, fetch]
+    depends_on: [gateway]
+    mem_limit: 768m
+  web:
+    <<: *sandbox
+    build: {context: ., target: web}
+    environment:
+      <<: *media
+      DAILY_LIMIT: ${DAILY_LIMIT:-30}
+      REGISTRATION: ${REGISTRATION:-open}
+    volumes: ["accounts:/state"]
+    healthcheck:
+      test: ["CMD","python","-c","import socket; socket.create_connection(('127.0.0.1',8080),2).close()"]
+      interval: 15s
+      start_interval: 1s
+      start_period: 15s
+      retries: 3
+    networks: [jobs, entrance]
+    depends_on: [worker]
+  edge:
+    <<: *sandbox
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    cap_add: [NET_BIND_SERVICE]
+    volumes: ["certs:/data", "caddyconfig:/config"]
+    networks: [entrance]
+    depends_on:
+      web: {condition: service_healthy}
+networks:
+  fetch: {internal: true}
+  jobs: {internal: true}
+  entrance: {}
+  outbound: {}
+volumes:
+  accounts: {}
+  certs: {}
+  caddyconfig: {}

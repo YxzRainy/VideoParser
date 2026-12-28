@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VideoParser · 作品直存</title>
+<link rel="icon" href="/static/brand.svg">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header><nav><a class="brand" href="/"><img alt="" src="/static/brand.svg" width="31" height="31">VideoParser</a>
+<span id="local" hidden>本机预览</span><span class="space"></span>
+<button id="admin" hidden>管理</button><button id="account" class="outline" disabled>登录</button>
+<button hidden id="logout">退出</button></nav></header>
+<main>
+<section class="intro">
+<div><div class="eyebrow"><i></i> 浏览器直连</div>
+<h1>把作品保存到本机<span>。</span></h1>
+<p>粘贴公开作品链接，从来源站直接保存文件。</p></div>
+<svg class="drawing" aria-hidden="true" viewBox="0 0 240 128" fill="none">
+<defs>
+<linearGradient id="folder" x1="0" y1="0" x2="0.4" y2="1"><stop stop-color="#ff9376"/><stop offset="1" stop-color="#ee4534"/></linearGradient>
+<linearGradient id="paper" x2="0.2" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#f4f2ef"/></linearGradient>
+</defs>
+<path d="M64 70Q97 86 110 50C120 22 159 13 188 49" stroke="#d1a89b" stroke-width="2" stroke-dasharray="4 6" stroke-linecap="round"/>
+<g transform="rotate(-10 55 65)"><rect x="10" y="37" width="81" height="60" rx="10" fill="#dedbd9"/><rect x="10" y="34" width="81" height="60" rx="10" fill="url(#paper)" stroke="#d7d3ce"/><rect x="16" y="40" width="69" height="43" rx="6" fill="#2c3137"/><path d="M45 53v17l14-8.5z" fill="white"/><path d="M20 88h60" stroke="#d7d3ce" stroke-width="2"/><path d="M20 88h31" stroke="#ff6957" stroke-width="2"/></g>
+<path d="m177 47 13 5 1-14" stroke="#e55541" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="rotate(7 181 89)"><path d="M136 110V62q0-5 6-5h24l9 8h44q6 0 6 6v39q0 5-6 5h-77q-6 0-6-5" fill="#bc3f2e"/><rect x="141" y="69" width="79" height="36" rx="4" fill="#ffe6d4"/><rect x="144" y="73" width="76" height="35" rx="4" fill="white"/><path d="M132 83q-1-6 6-6h86q7 0 6 6l-5 28q-1 5-7 5h-75q-6 0-7-5z" fill="url(#folder)"/><path d="M180 87v17m-7-7 7 7 7-7" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+</svg>
+</section>
+<form id="composer">
+<label class="sr" for="url">公开作品链接</label>
+<textarea id="url" rows="3" maxlength="8192" required placeholder="粘贴作品链接或分享文案…" spellcheck="false"></textarea>
+<div id="resolveCheck"></div>
+<div class="tools"><button type="button" id="paste"><svg viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6q-2 0-2 2v13h16V7q0-2-2-2h-2M9 12h6m-6 4h4"/></svg>粘贴</button>
+<button type="button" id="clear" hidden>清空</button>
+<span class="space"></span><span id="quota"></span>
+<button id="submit" class="primary" disabled>解析链接 <span>↗</span></button></div>
+</form>
+<div id="message" role="status" aria-live="polite"></div>
+<section id="result" hidden>
+<div class="type"></div><div class="name"><h2></h2><p></p></div>
+<button id="save" class="primary">保存到本机</button>
+<a id="direct" class="outline" target="_blank" rel="noopener noreferrer">打开原文件 ↗</a>
+<button id="copy">复制直链</button>
+<progress hidden></progress>
+</section>
+<div class="notes">
+<details><summary>支持哪些链接？</summary><p>可尝试抖音、B 站、小红书、YouTube、Vimeo 等平台的单条公开作品，以及已允许域名的图片、视频和音频直链。请使用完整的 HTTPS 地址。</p><p>来源站需提供可直接访问的单个文件和明确的大小，当前上限为 <span id="size"></span>。登录内容、分段流、音画分离和加密媒体不支持。</p></details>
+<details><summary>文件会经过这台服务器吗？</summary><p>解析时，服务器会收到你提交的链接，读取页面信息和文件响应头。保存时，你的浏览器直接向来源站请求文件。本站不保存作品或解析历史。来源站会看到你的网络地址。</p></details>
+<details><summary>为什么打开了播放页面？</summary><p>部分站点只允许浏览器打开原文件。可在播放器菜单点下载，或右键、长按另存。若地址已过期，请重新解析。来源站限制访问时，本站无法代为下载。</p></details>
+</div>
+<footer>请仅保存你拥有或已获授权的内容。登录后可解析，每次提交至解析器计一次。</footer>
+</main>
+<dialog id="login"><form id="auth">
+<div class="row"><h2 id="heading">登录</h2><button type="button" class="close" aria-label="关闭">×</button></div>
+<p id="reason">登录后可解析公开作品。</p>
+<label for="username">用户名</label><input id="username" autocomplete="username" required maxlength="32" minlength="3" pattern="[A-Za-z0-9_]+" placeholder="3–32 位英文字母、数字或下划线">
+<label for="password">密码</label><input id="password" autocomplete="current-password" type="password" required minlength="12" maxlength="128" placeholder="至少 12 位">
+<div id="authCheck"></div><p id="error" role="alert"></p>
+<button class="primary" id="enter">登录</button><button type="button" id="switch">创建新账号</button>
+</form></dialog>
+<dialog id="panel">
+<div class="row"><h2>用户管理</h2><button type="button" class="close" aria-label="关闭">×</button></div>
+<p id="stats"></p><p id="adminError" role="alert"></p><div id="users"></div>
+<div class="row"><button id="prev">上一页</button><button id="next">下一页</button></div>
+</dialog>
+</body></html>

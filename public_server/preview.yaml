@@ -1,0 +1,11 @@
+services:
+  web:
+    environment:
+      ORIGIN: http://127.0.0.1:8910
+      LOCAL_PREVIEW: "1"
+      EDGE_TOKEN: ${EDGE_TOKEN:?missing preview key}
+  edge:
+    environment:
+      EDGE_TOKEN: ${EDGE_TOKEN:?missing preview key}
+    volumes: ["./Caddyfile.preview:/etc/caddy/Caddyfile:ro"]
+    ports: ["127.0.0.1:8910:8080"]

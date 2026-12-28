@@ -1,0 +1,204 @@
+"""Offline acceptance and isolation tests. Only writes a per-run temporary DB."""
+import os
+import json
+import threading
+import socket
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import requests
+import uvicorn
+
+os.environ.update(ORIGIN="https://vp.example.org", TURNSTILE_SITE="test-site-never-used",
+                  TURNSTILE_SECRET="test-secret-never-used", EDGE_TOKEN="test-edge-never-used"*3,
+                  LOCAL_PREVIEW="0", REGISTRATION="open", MEDIA_HOSTS="", MAX_MIB="512", DAILY_LIMIT="3")
+import accounts
+import gateway
+import rules
+import server
+import worker
+
+SAMPLE = "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4"
+PASS = "not-a-real-account-password"
+
+
+class PublicTest(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        accounts.ROOT = Path(t.name)
+        accounts.init()
+
+    def test_allowlist(self):
+        for bad in ("http://b23.tv/1","https://b23.tv:8443/x","https://127.0.0.1",
+                    "file:///ignored","https://b23.tv.invalid/","https://user@b23.tv/"):
+            with self.assertRaises(ValueError):
+                rules.target(bad)
+        self.assertEqual(rules.target(SAMPLE),"interactive-examples.mdn.mozilla.net")
+        with self.assertRaises(ValueError):
+            rules.target(SAMPLE, page=True)
+
+    def test_address_filter(self):
+        for value in ("127.0.0.1","10.0.0.2","169.254.169.254","::1","::ffff:10.0.0.2"):
+            rows = [(0,0,0,"",(ip,443)) for ip in ("1.1.1.1",value)]
+            with patch("socket.getaddrinfo",return_value=rows), self.assertRaises(ValueError):
+                gateway.address("fixture.example")
+
+    def test_direct_head_only(self):
+        with patch.object(worker,"gateway") as g:
+            g.return_value.json.return_value={"url":SAMPLE,"mime":"video/mp4","size":128}
+            self.assertEqual(worker.resolve(SAMPLE)["ext"],"mp4")
+            g.assert_called_once_with(SAMPLE)
+
+    def test_redirect_and_limits(self):
+        with patch.object(gateway,"address",return_value="1.1.1.1"), patch.object(gateway.urllib3,"HTTPSConnectionPool") as p:
+            req = p.return_value.__enter__.return_value.urlopen
+            r = req.return_value
+            r.status=302
+            r.headers={"Location":"https://127.0.0.1"}
+            with self.assertRaises(ValueError):
+                gateway.fetch({"method":"HEAD","url":SAMPLE})
+            self.assertEqual(req.call_count,1)
+            r.status=200
+            for mime,n in (("text/html",1),("video/mp4",rules.MAX_SIZE+1),("image/png",0)):
+                r.headers={"Content-Type":mime,"Content-Length":str(n)}
+                with self.assertRaises(ValueError):
+                    gateway.fetch({"method":"HEAD","url":SAMPLE})
+            r.stream.assert_not_called()
+
+    def test_public_page_metadata(self):
+        # 不访问真实账号。验证公开页面和候选文件使用不同的请求方法。
+        page = "https://vimeo.com/123456"
+        html = requests.Response()
+        html.status_code = 200
+        html.headers["X-Final-URL"] = page
+        html._content = ('<meta property="og:title" content="Example">'
+                         '<meta property="og:video" content="'+SAMPLE+'">').encode()
+        headers = requests.Response()
+        headers.status_code = 200
+        headers._content = json.dumps(dict(url=SAMPLE,mime="video/mp4",size=132)).encode()
+        with patch.object(worker,"extract",return_value=None), patch.object(worker,"gateway",
+                side_effect=[html,headers]) as calls:
+            result = worker.resolve(page)
+            self.assertEqual(result["title"],"Example")
+            self.assertEqual(result["url"], SAMPLE)
+            self.assertEqual([call.args for call in calls.call_args_list],[(page,"GET"),(SAMPLE,)])
+
+    def test_rate_limits(self):
+        for _ in range(2):
+            accounts.take("fixture",2,60)
+        with self.assertRaises(server.HTTPException) as e:
+            accounts.take("fixture",2,60)
+        self.assertEqual(e.exception.status_code,429)
+        accounts.take("other-user",2,60)
+        with patch.object(server.time, "monotonic", return_value=100):
+            for _ in range(40):
+                server.burst("test")
+            with self.assertRaises(server.HTTPException):
+                server.burst("test")
+
+    def test_split_streams_and_drm(self):
+        self.assertFalse(worker.candidates({"formats":[{"url":SAMPLE,"acodec":"none"},
+                                                     {"url":SAMPLE,"vcodec":"none"}]}))
+        for extra in ({"is_live":True},{"has_drm":True},{"availability":"private"},
+                      {"fragments":["x"]},{"http_headers":{"Cookie":"sample"}}):
+            self.assertFalse(worker.candidates({"url":SAMPLE,**extra}))
+        self.assertEqual(worker.candidates({"formats":[{"url":SAMPLE,"acodec":"aac"}]}),[SAMPLE])
+
+    def test_atomic_quota(self):
+        uid=accounts.credentials("tester",PASS,True)
+        def hit(i):
+            try:
+                return accounts.charge(uid)
+            except server.HTTPException:
+                return 0
+        with ThreadPoolExecutor(8) as pool:
+            self.assertEqual(sorted(v for v in pool.map(hit,range(10)) if v), [1,2,3])
+        self.assertEqual(accounts.dashboard(0)["events"]["quota"],7)
+
+    def test_turnstile_policy(self):
+        req=SimpleNamespace(state=SimpleNamespace(ip="127.0.0.1"))
+        with patch.object(server.requests,"post") as post:
+            for i,data in enumerate(({"success":False},{"success":True,"action":"login","hostname":"other"},
+                                     {"success":True,"action":"register","hostname":server.DOMAIN})):
+                post.return_value.json.return_value=data
+                with self.assertRaises(server.HTTPException):
+                    server.challenge(req,str(i),"login")
+            post.return_value.json.return_value={"success":True,"action":"login","hostname":server.DOMAIN}
+            server.challenge(req,"once","login")
+            with self.assertRaises(server.HTTPException):
+                server.challenge(req,"once","login")
+            self.assertEqual(post.call_count,4)
+
+    def test_accounts(self):
+        a=accounts.credentials("alice",PASS,True)
+        b=accounts.credentials("benny",PASS,True)
+        self.assertEqual(accounts.credentials("alice",PASS),a)
+        with self.assertRaises(server.HTTPException):
+            accounts.credentials("alice",PASS+"!")
+        session=accounts.issue(a)
+        other=accounts.issue(b)
+        accounts.charge(a)
+        self.assertEqual(accounts.user(session)["used"],1)
+        self.assertEqual(accounts.user(other)["used"],0)
+        accounts.block(a,True)
+        self.assertIsNone(accounts.user(session))
+        self.assertIsNotNone(accounts.user(other))
+        accounts.block(a,False)
+        self.assertIsNone(accounts.user(session))
+        with accounts.db() as c:
+            self.assertNotEqual(c.execute("SELECT password FROM users WHERE id=?",(a,)).fetchone()[0],PASS.encode())
+
+    def test_production_routes(self):
+        sock=socket.socket()
+        sock.bind(("127.0.0.1",0))
+        srv=uvicorn.Server(uvicorn.Config(server.app,proxy_headers=False,access_log=False,log_level="error"))
+        t=threading.Thread(target=srv.run,kwargs={"sockets":[sock]},daemon=True)
+        t.start()
+        self.addCleanup(lambda: t.join(5))
+        self.addCleanup(setattr,srv,"should_exit",True)
+        for _ in range(150):
+            if srv.started:break
+            time.sleep(.05)
+        self.assertTrue(srv.started)
+        client=requests.Session()
+        self.addCleanup(client.close)
+        client.trust_env=False
+        def api(path,body=None,headers=None):
+            return client.request("POST" if body is not None else "GET",
+                                f"http://127.0.0.1:{sock.getsockname()[1]}/api/"+path,json=body,headers=headers,timeout=6)
+        client.headers.update({"Host":server.DOMAIN,"Origin":server.ORIGIN,"X-Client-IP":"127.0.0.1"})
+        self.assertEqual(api("me").status_code,403)
+        client.headers["X-Edge-Key"]=server.EDGE
+        self.assertEqual(api("me").status_code,200)
+        self.assertEqual(api("admin").status_code,401)
+        self.assertEqual(api("config").status_code,404)
+        self.assertEqual(api("resolve",{"url":SAMPLE}).status_code,401)
+        self.assertEqual(api("logout",{},{"Origin":"https://other.example.org"}).status_code,403)
+        self.assertEqual(api("logout",{"x":"x"*18000}).status_code,413)
+        body=dict(name="marble",password=PASS)
+        self.assertEqual(api("auth/register",body).status_code,403)
+        with patch.object(server,"challenge"):
+            r=api("auth/register",body)
+        self.assertEqual(r.status_code,200)
+        for flag in ("Secure","HttpOnly","SameSite=strict","__Host-vp="):
+            self.assertIn(flag,r.headers["Set-Cookie"])
+        client.headers["Cookie"]=r.headers["Set-Cookie"].split(";")[0]
+        self.assertEqual(api("admin").status_code,403)
+        self.assertEqual(api("admin/ban",{"uid":1,"banned":True}).status_code,403)
+        self.assertEqual(api("logout",{}).status_code,200)
+        self.assertIsNone(api("me").json()["user"])
+        owner=accounts.credentials("owner",PASS,True,True)
+        client.headers["Cookie"]=server.COOKIE+"="+accounts.issue(owner)
+        self.assertEqual(api("admin").status_code,200)
+        self.assertEqual(api("admin/ban",{"uid":1,"banned":True}).status_code,200)
+        self.assertEqual(api("admin/ban",{"uid":owner,"banned":True}).status_code,404)
+
+
+if __name__=="__main__":
+    unittest.main(verbosity=2)

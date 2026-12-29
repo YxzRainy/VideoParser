@@ -43,9 +43,23 @@
 <div class="type"></div><div class="name"><h2></h2><p></p></div>
 <button id="save" class="primary">保存到本机</button>
 <a id="direct" class="outline" target="_blank" rel="noopener noreferrer">打开原文件 ↗</a>
+<button id="backup" hidden>切换备用地址</button>
 <button id="copy">复制直链</button>
 <progress hidden></progress>
 </section>
+<details id="localOptions">
+<summary>网页无法直下？试试本机处理</summary>
+<p>本机处理无需提交链接。仅适用于你有权保存的作品，平台要求验证时仍需到原站处理。</p>
+<div class="localRow">
+<div><strong>本机助手 · B 站、YouTube、小红书</strong><p>电脑需安装 uv 和 FFmpeg。在下载目录运行 <code>uv run VideoParser.py</code>，粘贴链接或 BV 号。首次启动会安装 Python 依赖。音画在本机合并，保存到 Downloads/VideoParser。小红书可输入 b 打开临时 Chrome，在原站完成验证。</p></div>
+<a class="outline" href="/downloads/VideoParser.py" download>下载助手源码</a>
+</div>
+<div class="localRow">
+<div><strong>小红书 · 本地笔记网页</strong><p>在上方粘贴完整笔记长链接，无需点解析。选择从原站另存的对应 HTML 文件。浏览器仅读取笔记数据，不运行其中的脚本，不上传网页。</p></div>
+<button type="button" id="readNote" class="outline">选择 HTML</button>
+<input type="file" id="noteFile" hidden accept=".html,.htm">
+</div>
+</details>
 <div class="notes">
 <details><summary>支持哪些链接？</summary><p>可尝试抖音、B 站、小红书、YouTube、Vimeo 等平台的单条公开作品，以及已允许域名的图片、视频和音频直链。支持完整 HTTPS 地址、常用平台短链和 B 站 BV 号。</p><p>来源站需提供可直接访问的单个文件和明确的大小，当前上限为 <span id="size"></span>。来源站要求登录或验证、禁止外链、只提供分段流或加密媒体时，无法直接保存。</p></details>
 <details><summary>文件会经过这台服务器吗？</summary><p>解析时，服务器会收到你提交的链接，读取页面信息和文件响应头。保存时，你的浏览器直接向来源站请求文件。本站不保存作品或解析历史。来源站会看到你的网络地址。</p></details>

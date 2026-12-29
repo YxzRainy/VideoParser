@@ -159,6 +159,45 @@ function sourceURL(raw) {
   return "";
 }
 
+function showFile(data) {
+    if (new URL(data.url).protocol!=="https:") throw new Error("来源地址无效");
+    file = data;
+    $("result").querySelector("h2").textContent=file.title;
+    $("result").querySelector("p").textContent=new URL(file.url).hostname+" · "+size(file.size);
+    $("result").querySelector(".type").textContent=file.ext.toUpperCase();
+    $("direct").href=file.url;
+    $("backup").hidden=!file.alternatives?.length;
+    $("save").hidden=!window.showSaveFilePicker && file.size>BLOB_LIMIT;
+    $("result").hidden=false;
+    note($("save").hidden ? "打开原文件后，使用浏览器菜单保存。" : "已找到原文件。保存时浏览器会直连来源站。");
+}
+
+$("backup").onclick=()=>{
+  if (!file?.alternatives?.length || $("save").disabled) return;
+  const {alternatives,...current}=file;
+  const [next,...rest]=alternatives;
+  showFile({...next, alternatives:[...rest,current]});
+  note("已切换至笔记提供的备用地址，请重新保存。");
+};
+
+$("readNote").onclick=()=>$("noteFile").click();
+$("noteFile").onchange=async e=>{
+  const selected=e.target.files[0];
+  e.target.value="";
+  if (!selected || $("submit").disabled || $("save").disabled) return;
+  const raw=$("url").value;
+  clearResult();
+  try {
+    if (!config || !selected.size || selected.size>8*1024*1024) throw new Error("请选择 8 MiB 以内的笔记网页。");
+    const data=localNote(sourceURL(raw),await selected.text(),config.max);
+    if (raw!==$("url").value || $("submit").disabled) return;
+    showFile(data);
+    note("已在本机读取笔记。保存时将直连小红书，地址过期或来源站禁止访问时无法下载。");
+  } catch(err) {
+    if (raw===$("url").value) note(err.message,true);
+  }
+};
+
 $("composer").onsubmit=async e=>{
   e.preventDefault();
   if (!user) return auth("login");
@@ -172,16 +211,15 @@ $("composer").onsubmit=async e=>{
   try {
     const data = await api("resolve",{url,proof:proof("resolveCheck")});
     if (raw!==$("url").value || current!==user?.id) return;
-    if (new URL(data.url).protocol!=="https:") throw new Error("来源地址无效");
-    file = data;
-    $("result").querySelector("h2").textContent=file.title;
-    $("result").querySelector("p").textContent=new URL(file.url).hostname+" · "+size(file.size);
-    $("result").querySelector(".type").textContent=file.ext.toUpperCase();
-    $("direct").href=file.url;
-    $("save").hidden=!window.showSaveFilePicker && file.size>BLOB_LIMIT;
-    $("result").hidden=false;
-    note($("save").hidden ? "打开原文件后，使用浏览器菜单保存。" : "已找到原文件。保存时浏览器会直连来源站。");
-  } catch(err) { if (raw===$("url").value) note(err.message,true); }
+    showFile(data);
+  } catch(err) {
+    if (raw===$("url").value) {
+      note(err.message,true);
+      if (/(^|\.)(bilibili\.com|b23\.tv|youtu\.be|youtube\.com|xiaohongshu\.com|xhslink\.(com|cn))$/.test(new URL(url).hostname)) {
+        $("localOptions").open=true;
+      }
+    }
+  }
   finally {
     reset("resolveCheck");
     $("submit").disabled=false;
@@ -294,3 +332,43 @@ api("me").then(data=>{
   $("size").textContent=size(data.max);
   account(data.user);
 }).catch(()=>note("服务尚未就绪，请刷新页面重试。",true));
+
+// Treat user-selected HTML strictly as text. Never attach it to the document.
+function localNote(link, html, limit) {
+  const u=new URL(link || "https://invalid.invalid/");
+  const id=u.pathname.match(/^\/(?:explore|discovery\/item|user\/profile\/[^/]+)\/([a-f0-9]{24})\/?$/)?.[1];
+  if (!id || !["www.xiaohongshu.com","xiaohongshu.com"].includes(u.host) || u.username || u.password)
+    throw new Error("先粘贴浏览器地址栏里的小红书笔记长链接。");
+  const state=html.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\})\s*;?\s*<\/script>/i)?.[1];
+  let note;
+  try {
+    const data=JSON.parse(state.replace(/"(?:[^"\\]|\\.)*"|\bundefined\b/g, v=>v==="undefined"?"null":v));
+    note=data.note.noteDetailMap[id].note;
+  } catch {}
+  if (!note || note.noteId!==id) throw new Error("所选网页没有对应的笔记数据，请核对链接和文件。");
+  if (note.allowDownload===false || note.allowDownload===0 || note.disableDownload) throw new Error("该笔记不允许下载。");
+  if (![undefined,null,0,"0"].includes(note.video?.media?.video?.drmType))
+    throw new Error("不支持受保护的视频。");
+  const streams=note.video?.media?.stream;
+  const choices=[];
+  for (const codec of ["h264","h265","av1"]) {
+    if (!Array.isArray(streams?.[codec])) continue;
+    for (const item of streams[codec]) {
+      if (!item || item.drm || item.has_drm || !Number.isSafeInteger(item.size) || item.size<=0 || item.size>limit) continue;
+      for (const src of [item.masterUrl,...(Array.isArray(item.backupUrls)?item.backupUrls:[])]) {
+        if (typeof src!=="string" || src.length>8192) continue;
+        let media;
+        try { media=new URL(src); } catch { continue; }
+        if (!["http:","https:"].includes(media.protocol) || media.port || media.username || media.password ||
+            !media.hostname.endsWith(".xhscdn.com")) continue;
+        media.protocol="https:";
+        if (choices.length<4 && !choices.some(f=>f.url===media.href)) {
+          choices.push({url:media.href,size:item.size,mime:"video/mp4",ext:"mp4",
+                        title:typeof note.title==="string" && note.title.trim()?note.title.slice(0,150):"小红书视频"});
+        }
+      }
+    }
+  }
+  if (choices.length) return {...choices[0],alternatives:choices.slice(1)};
+  throw new Error("网页中没有大小明确、可直存的单个视频。");
+}

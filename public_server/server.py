@@ -165,6 +165,12 @@ def home():
     return FileResponse(STATIC/"index.html")
 
 
+@app.get("/downloads/VideoParser.py")
+def client_source():
+    return FileResponse(STATIC.parent/"local_client.py", filename="VideoParser.py",
+                        media_type="application/octet-stream")
+
+
 @app.get("/robots.txt")
 def robots():
     return Response("User-agent: *\nDisallow: /\n",media_type="text/plain")
@@ -204,7 +210,8 @@ def logout(request:Request,response:Response):
 
 FAILURES = {
     "login":"来源站要求登录或人机验证。公网版不读取你的登录信息，请在来源站打开作品。",
-    "xhs":"小红书没有返回这篇笔记。请从 App 重新复制完整分享链接，确认未登录也能浏览。",
+    "xhs":"小红书没有返回目标笔记。请重新复制完整分享链接，或选择本机已保存的笔记网页。",
+    "xhs_blocked":"小红书限制了本次访问。若能在原站查看并获准保存，请使用下方本地笔记选项。",
     "douyin":"抖音没有在公开页面提供可访问的视频，可能需要验证或登录。",
     "share":"未识别到单条作品，请使用完整的分享链接或视频页地址。",
     "permission":"来源站未允许公开下载这条作品。",

@@ -24,6 +24,6 @@ FROM base AS worker
 COPY worker.py .
 CMD ["uvicorn","worker:app","--host","0.0.0.0","--port","8080","--no-proxy-headers","--no-access-log","--limit-concurrency","8"]
 FROM base AS web
-COPY server.py accounts.py .
+COPY server.py accounts.py local_client.py .
 COPY static/ static/
 CMD ["uvicorn","server:app","--host","0.0.0.0","--port","8080","--no-server-header","--no-proxy-headers","--no-access-log","--limit-concurrency","64"]

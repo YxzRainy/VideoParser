@@ -64,3 +64,13 @@ nav{height:62px;gap:3px}.brand{font-size:16px;gap:5px}.brand img{width:26px}nav 
 #result button,#result .outline{font-size:13px;padding:0 8px}.notes{margin-top:24px}dialog{padding:18px}
 }
 @media(max-width:360px){.drawing{width:70px}h1{font-size:26px}.brand{font-size:14px}.tools .primary span{display:none}}
+
+#localOptions{margin:8px 2px 0;font-size:14px}
+#localOptions summary{color:#555}
+#localOptions code{overflow-wrap:anywhere;color:var(--ink)}
+.localRow{display:flex;align-items:center;gap:14px;margin-top:18px}
+.localRow p{margin:3px 0}
+.localRow>div{flex:1}
+.localRow .outline{flex:none}
+#localOptions+.notes{margin-top:0}
+@media(max-width:620px){.localRow{align-items:flex-start;flex-direction:column;gap:6px}}

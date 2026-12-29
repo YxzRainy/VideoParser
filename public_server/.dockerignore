@@ -6,6 +6,7 @@
 !browser_net.py
 !worker.py
 !server.py
+!local_client.py
 !accounts.py
 !static
 !static/**

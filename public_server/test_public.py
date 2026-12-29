@@ -34,6 +34,63 @@ class PublicTest(unittest.TestCase):
         accounts.ROOT = Path(t.name)
         accounts.init()
 
+    def test_client_links(self):
+        import local_client as c
+        for bad in ("https://youtu.be.evil.org/ayf1sYiNLhQ",
+                    "https://u@www.youtube.com/watch?v=ayf1sYiNLhQ",
+                    "https://youtube.com/playlist?list=private", "https://127.0.0.1/x"):
+            with self.assertRaises(c.Stop):
+                c.source(bad)
+        self.assertEqual(c.source("分享 http://youtu.be/ayf1sYiNLhQ?t=2。")[1],
+                         "https://www.youtube.com/watch?v=ayf1sYiNLhQ")
+        with patch.object(c,"page",return_value=("",'{"data":{"rights":{"download":0}}}')):
+            with self.assertRaises(c.Stop):
+                c.source("BV1tp4y1v7yV")
+
+    def test_local_xhs_backup(self):
+        import local_client as c
+        ident="a"*24
+        url="https://www.xiaohongshu.com/explore/"+ident
+        row={"masterUrl":"http://bad.xhscdn.com/main.mp4",
+             "backupUrls":["https://invalid.test/file.mp4","https://ok.xhscdn.com/backup.mp4"]}
+        note={"noteId":ident,"video":{"media":{"stream":{"h264":[row]}}}}
+        def html():
+            data={"note":{"noteDetailMap":{ident:{"note":note}}}}
+            return "<script>window.__INITIAL_STATE__="+json.dumps(data)+";</script>"
+        path=accounts.ROOT/"video.mp4"
+        def fetch(src,dest):
+            self.assertFalse(dest.exists())
+            dest.write_bytes(b"fixture")
+            if "bad." in src:
+                raise c.Stop("denied")
+        with patch.object(c,"save_note_file",side_effect=fetch) as saves, patch.object(c,"verify"):
+            self.assertEqual(c.xhs_video(url,path,html()),ident)
+            self.assertEqual([call.args[0] for call in saves.call_args_list],
+                             ["https://bad.xhscdn.com/main.mp4","https://ok.xhscdn.com/backup.mp4"])
+        note["allowDownload"]=False
+        with self.assertRaises(c.Stop):
+            c.note_data(url,html())
+        note["allowDownload"]=True
+        note["noteId"]="b"*24
+        with self.assertRaises(c.Stop):
+            c.note_data(url,html())
+
+    def test_client_rejects_partial(self):
+        import local_client as c
+        def write(kind,url,path,duration):
+            path.write_bytes(b"incomplete")
+            return "fixture"
+        with patch.object(c.shutil,"which",return_value="ok"), patch.object(c,"download_video",side_effect=write), patch.object(c,"verify",return_value=False):
+            with self.assertRaises(c.Stop):
+                c.save("https://youtu.be/ayf1sYiNLhQ",accounts.ROOT/"out")
+        self.assertEqual(list((accounts.ROOT/"out").iterdir()),[])
+
+    def test_xhs_blocked(self):
+        url="https://www.xiaohongshu.com/404?error_code=300031"
+        with patch.object(worker,"gateway",return_value=self.reply(b"",url)):
+            with self.assertRaisesRegex(worker.Unavailable,"xhs_blocked"):
+                worker.resolve("https://xhslink.com/o/example")
+
     def test_compressed_metadata(self):
         import gzip
         from unittest.mock import Mock

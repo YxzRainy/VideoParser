@@ -132,7 +132,8 @@ def bilibili(url):
     info = view.get("data") or {}
     rights = info.get("rights") or {}
     if (view.get("code") != 0 or rights.get("download") != 1 or rights.get("pay")
-            or info.get("redirect_url") or info.get("is_upower_exclusive") or info.get("is_upower_preview")):
+            or info.get("redirect_url") or info.get("is_upower_exclusive") or info.get("is_upower_preview")
+            or info.get("is_chargeable_season")):
         raise Unavailable("permission")
     part = parse_qs(u.query).get("p",["1"])[0]
     pages = info.get("pages") or [info]
@@ -148,7 +149,10 @@ def bilibili(url):
     res = gateway(endpoint,"GET").json()
     data = res.get("data") or {}
     if (res.get("code") != 0 or data.get("is_preview") or data.get("has_drm")
-            or data.get("drm")):
+            or data.get("drm") or data.get("drm_tech_type")):
+        raise Unavailable("permission")
+    duration = item.get("duration") or info.get("duration")
+    if duration and data.get("timelength") and data["timelength"]/1000 + 2 < duration:
         raise Unavailable("permission")
     parts = data.get("durl") or []
     if len(parts) != 1 or data.get("format") != "mp4":
@@ -164,6 +168,8 @@ def xhs(url):
     if u.path.startswith(("/login","/website-login")):
         raise Unavailable("login")
     if u.path.startswith("/404"):
+        if parse_qs(u.query).get("error_code", [""])[0] in ("300031", "300011"):
+            raise Unavailable("xhs_blocked")
         raise Unavailable("xhs")
     match = re.fullmatch(r"/(?:explore|discovery/item|user/profile/[^/]+)/([0-9a-f]{24})/?",u.path)
     if u.hostname not in ("www.xiaohongshu.com","xiaohongshu.com") or not match:
@@ -176,12 +182,18 @@ def xhs(url):
     note_id = match[1]
     notes = json.loads(js_to_json(state[1])).get("note",{}).get("noteDetailMap",{})
     note = notes.get(note_id,{}).get("note") or {}
+    if note.get("allowDownload") in (False, 0) or note.get("disableDownload"):
+        raise Unavailable("permission")
     if note.get("noteId",note_id)!=note_id or not note:
         raise Unavailable("xhs")
     title = note.get("title") or note.get("desc") or "小红书笔记"
     if note.get("video") or note.get("type")=="video":
-        streams = (((note.get("video") or {}).get("media") or {}).get("stream") or {})
+        media = (note.get("video") or {}).get("media") or {}
+        if (media.get("video") or {}).get("drmType") not in (None, 0, "0"):
+            raise Unavailable("permission")
+        streams = media.get("stream") or {}
         links = [link for codec in ("h264","h265","av1") for item in streams.get(codec,[])
+                 if not item.get("drm") and not item.get("has_drm")
                  for link in [item.get("masterUrl"),*(item.get("backupUrls") or [])] if link]
     else:
         images = note.get("imageList") or []
